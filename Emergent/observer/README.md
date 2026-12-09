@@ -17,6 +17,8 @@
 - OBSERVER_DAILY_REVIEWS_PER_USER 和 OBSERVER_DAILY_REVIEWS_TOTAL 默认分别为 5 和 100。
 - OBSERVER_QUOTE_PROFILE 是可选的 JSON 路径，指向已校准的报价库映射。报价库放在 OBSERVER_SITE_DATA 目录内，与 owner-N.sqlite3 文件同目录，探针上传端无历史 Tick 入口。映射每项需要 platform、server、symbol、dataset、quote_account、quote_symbol、offset_ms。offset_ms 需用订单服务器时间对照行情实测，不能跨券商套用。服务每分钟检查已配置行情库的版本，变化后自动重算相关账号。没有覆盖时，数据库保存缺失状态并继续发布其余统计。
 
+首次部署 GPT 评估时，把项目的 OpenAI API 密钥保存为 GitHub Actions Secret `OBSERVER_OPENAI_API_KEY`，然后启动观摩后端部署。工作流也识别仓库已有的 `OPENAI_API_KEY` Secret。服务器保留现有非空密钥和模型。缺少模型时使用 `gpt-4.1-mini`。服务器上的已有密钥可通过管理员直接配置 `/opt/emergent/observer-api.env` 并重启 `observer-api`。
+
 主站 HTTPS 代理对 /api/observer/ 使用下列独立路由。保留后端完整 URI，下载和上传使用同一个模块入口。服务端口 8787 仅绑定回环地址。
 
     location ^~ /api/observer/ {

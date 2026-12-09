@@ -180,6 +180,30 @@ ensure_env OBSERVER_SITE_DATA "$DATA_DIR"
 ensure_env OBSERVER_PUBLIC_CATALOG "$CATALOG"
 ensure_env OBSERVER_SITE_ORIGIN "https://www.cg-fintech.com,https://cg-fintech.com"
 
+# Read only the last assignment. Systemd uses the last value for duplicate keys.
+has_env_value() {
+  awk -v key="$1" '
+    $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+      value = $0
+      sub(/^[^=]*=/, "", value)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+    }
+    END { exit !(length(value) && value != "\"\"" && value != "\047\047") }
+  ' "$ENV_FILE"
+}
+if ! has_env_value OPENAI_API_KEY && [ -n "${OBSERVER_DEPLOY_OPENAI_API_KEY:-}" ]; then
+  printf '\nOPENAI_API_KEY=%s\n' "$OBSERVER_DEPLOY_OPENAI_API_KEY" >> "$ENV_FILE"
+fi
+unset OBSERVER_DEPLOY_OPENAI_API_KEY
+if has_env_value OPENAI_API_KEY; then
+  if ! has_env_value OBSERVER_OPENAI_MODEL; then
+    printf '\nOBSERVER_OPENAI_MODEL=gpt-4.1-mini\n' >> "$ENV_FILE"
+  fi
+  echo "已配置观摩 GPT 评估所需的环境变量"
+else
+  echo "缺少 OpenAI API 密钥，观摩统计照常运行"
+fi
+
 # 复用内容后端的管理员凭据：仅在观摩环境文件缺少或为空时写入。
 # 凭据只在服务器本地读取与写入，任何情况下都不回显；已有非空配置一律保留。
 admin_token_ready() {
