@@ -180,6 +180,42 @@ ensure_env OBSERVER_SITE_DATA "$DATA_DIR"
 ensure_env OBSERVER_PUBLIC_CATALOG "$CATALOG"
 ensure_env OBSERVER_SITE_ORIGIN "https://www.cg-fintech.com,https://cg-fintech.com"
 
+# 复用内容后端的管理员凭据：仅在观摩环境文件缺少或为空时写入。
+# 凭据只在服务器本地读取与写入，任何情况下都不回显；已有非空配置一律保留。
+admin_token_ready() {
+  grep -Eq '^[[:space:]]*(export[[:space:]]+)?ADMIN_TOKEN=[^[:space:]]' "$ENV_FILE" 2>/dev/null
+}
+admin_token_source() {
+  declared=$(sed -n 's/^[[:space:]]*EnvironmentFile=-*[[:space:]]*//p' \
+    /etc/systemd/system/emergent-api.service 2>/dev/null | head -n 1 | tr -d '\r' || true)
+  if [ -n "${declared:-}" ] && [ -f "$declared" ]; then
+    printf '%s\n' "$declared"
+  else
+    printf '%s\n' "$APP_DIR/Emergent/backend/.env"
+  fi
+}
+if admin_token_ready; then
+  echo "保留已有 ADMIN_TOKEN"
+else
+  ADMIN_SOURCE="$(admin_token_source)"
+  echo "管理员凭据来源：$ADMIN_SOURCE"
+  ADMIN_VALUE=""
+  if [ -f "$ADMIN_SOURCE" ]; then
+    ADMIN_VALUE=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\?ADMIN_TOKEN=//p' "$ADMIN_SOURCE" 2>/dev/null \
+      | head -n 1 | tr -d '\r' || true)
+  fi
+  ADMIN_VALUE=${ADMIN_VALUE%\"}; ADMIN_VALUE=${ADMIN_VALUE#\"}
+  ADMIN_VALUE=${ADMIN_VALUE%\'}; ADMIN_VALUE=${ADMIN_VALUE#\'}
+  if [ -n "${ADMIN_VALUE:-}" ]; then
+    printf 'ADMIN_TOKEN=%s\n' "$ADMIN_VALUE" >> "$ENV_FILE"
+    chmod 600 "$ENV_FILE"
+    echo "新增 ADMIN_TOKEN（复用内容后端凭据）"
+  else
+    echo "内容后端未配置 ADMIN_TOKEN，跳过（观摩管理接口将保持 503）"
+  fi
+  unset ADMIN_VALUE
+fi
+
 step "7. 写入 systemd 服务"
 cat > "$UNIT" <<UNITEOF
 [Unit]
@@ -307,6 +343,36 @@ echo -n "公开账号条数："
 echo -n "探针版本："
 "${PROBE[@]}" -sS "https://www.cg-fintech.com/api/observer/probe/versions" || true
 echo
+
+echo "管理接口匿名访问应返回 401："
+for path in admin/accounts admin/probes; do
+  printf '/api/observer/%s（匿名） -> ' "$path"
+  "${PROBE[@]}" -o /dev/null -w '%{http_code}\n' "https://www.cg-fintech.com/api/observer/$path" || true
+done
+
+# 已登录会话校验：只回传状态码与条目数量；凭据仅在服务器本地进程内使用，不回显。
+SESSION_TOKEN=$(sed -n 's/^[[:space:]]*ADMIN_TOKEN=//p' "$ENV_FILE" 2>/dev/null | head -n 1 | tr -d '\r' || true)
+if [ -n "${SESSION_TOKEN:-}" ]; then
+  AUTH_CFG=$(mktemp)
+  chmod 600 "$AUTH_CFG"
+  printf 'header = "x-admin-token: %s"\n' "$SESSION_TOKEN" > "$AUTH_CFG"
+  unset SESSION_TOKEN
+  ADMIN_BODY=$(mktemp)
+  PROBE_BODY=$(mktemp)
+  printf '/api/observer/admin/accounts（已登录） -> '
+  "${PROBE[@]}" --config "$AUTH_CFG" -o "$ADMIN_BODY" -w '%{http_code}\n' \
+    "https://www.cg-fintech.com/api/observer/admin/accounts" || true
+  printf '  后台账号条目数：'
+  python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$ADMIN_BODY" 2>/dev/null || echo "n/a"
+  printf '/api/observer/admin/probes（已登录） -> '
+  "${PROBE[@]}" --config "$AUTH_CFG" -o "$PROBE_BODY" -w '%{http_code}\n' \
+    "https://www.cg-fintech.com/api/observer/admin/probes" || true
+  printf '  探针平台：'
+  python3 -c 'import json, sys; print(",".join(sorted(json.load(open(sys.argv[1])))))' "$PROBE_BODY" 2>/dev/null || echo "n/a"
+  rm -f "$AUTH_CFG" "$ADMIN_BODY" "$PROBE_BODY"
+else
+  echo "observer-api.env 未配置 ADMIN_TOKEN，跳过已登录校验"
+fi
 
 step "部署完成"
 echo "数据目录：$DATA_DIR"
