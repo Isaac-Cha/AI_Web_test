@@ -1,7 +1,9 @@
 import "@/App.css";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { LanguageProvider } from "@/context/LanguageContext";
+import { ObserverSessionProvider } from "@/context/ObserverSession";
 import Home from "@/pages/Home";
+import Observer from "@/pages/Observer";
 import Apple from "@/pages/Apple";
 import Hybrid from "@/pages/Hybrid";
 import EADetail from "@/pages/EADetail";
@@ -31,6 +33,7 @@ function App() {
   return (
     <LanguageProvider>
       <div className="App min-h-screen">
+        <ObserverSessionProvider>
         <BrowserRouter>
           <MouseTrail />
           <CustomCursor />
@@ -48,6 +51,7 @@ function App() {
 
             {/* Sci-Fi (default) */}
             <Route path="/" element={<Home />} />
+            <Route path="/observer" element={<Observer />} />
             <Route path="/ea" element={<EAList />} />
             <Route path="/ea/:id" element={<EADetail />} />
             <Route path="/indicators" element={<IndicatorsList />} />
@@ -79,6 +83,7 @@ function App() {
           <FloatingWechat />
           <Toaster position="top-center" theme="dark" />
         </BrowserRouter>
+        </ObserverSessionProvider>
       </div>
     </LanguageProvider>
   );

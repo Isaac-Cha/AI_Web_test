@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { useLang } from "@/context/LanguageContext";
+import SiteAccountActions from "@/components/SiteAccountActions";
 import VersionSwitcher, { useHref } from "@/components/VersionSwitcher";
 import StarField from "@/components/StarField";
 import {
@@ -12,6 +13,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Globe, ArrowRight, ChevronRight, Plus } from "lucide-react";
+import ListedStrategies from "@/components/ListedStrategies";
+import ObserverStrategies from "@/components/ObserverStrategies";
 import { API } from "@/lib/api";
 
 const ACCENT = "#00F0FF";
@@ -58,7 +61,7 @@ function HybridNav() {
           <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-gold-300 to-gold-700 flex items-center justify-center text-black font-black text-lg">∞</span>
           <span className="font-semibold tracking-tight text-white">无限量化</span>
         </button>
-        <nav className="hidden md:flex items-center gap-6">
+        <nav className="hidden md:flex items-center gap-3">
           {items.map((it) => (
             <button
               key={it.id}
@@ -86,6 +89,7 @@ function HybridNav() {
               <DropdownMenuItem onClick={() => setLang("en")}>English</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          <SiteAccountActions />
         </div>
       </div>
     </header>
@@ -191,7 +195,6 @@ function EABento() {
   useEffect(() => {
     axios.get(`${API}/eas`).then((r) => setEas(r.data)).catch(() => {});
   }, []);
-  const [big, ...rest] = eas;
   return (
     <section id="ea" className="max-w-[1024px] mx-auto px-5 mt-8">
       <div className="flex items-end justify-between mb-6 px-1" style={{ fontFamily: sf }}>
@@ -205,77 +208,8 @@ function EABento() {
           {t.ea.viewAll} <ChevronRight size={15} />
         </Link>
       </div>
-      <div className="grid grid-cols-6 gap-4">
-        {big && (
-          <Tile solid="gold" className="col-span-6 p-10 md:p-14 min-h-[460px] flex flex-col justify-between relative" testId={`hybrid-ea-big-${big.id}`}>
-            <Link to={href(`/ea/${big.id}`)} className="absolute inset-0 z-10" aria-label={big.name_en} />
-            <div className="relative">
-              <div className="text-[13px] font-semibold tracking-widest uppercase font-mono" style={{ color: GOLD }}>
-                {lang === "zh" ? "旗舰策略" : "Flagship strategy"}
-              </div>
-              <h3 className="mt-3 font-semibold tracking-tight text-gradient-gold" style={{ fontSize: "clamp(32px, 4vw, 52px)", letterSpacing: "-0.02em", lineHeight: 1.08 }}>
-                {lang === "zh" ? big.name_zh : big.name_en}
-              </h3>
-              <p className="mt-4 text-[17px] text-white/80 max-w-xl leading-relaxed">
-                {lang === "zh" ? big.strategy_zh : big.strategy_en}
-              </p>
-            </div>
-            <div className="relative flex items-end justify-between gap-4 mt-10">
-              <div className="grid grid-cols-3 gap-6 max-w-md">
-                <HStat v={big.profit_monthly} l={lang === "zh" ? "月化" : "Monthly"} c={GOLD} />
-                <HStat v={big.max_drawdown} l={lang === "zh" ? "最大回撤" : "Max DD"} c="#EF4444" />
-                <HStat v={big.min_capital} l={lang === "zh" ? "建议资金" : "Capital"} c={ACCENT} />
-              </div>
-              <span className="inline-flex items-center gap-1 text-[15px] font-medium shrink-0" style={{ color: ACCENT }}>
-                {t.ea.cta} <ChevronRight size={15} />
-              </span>
-            </div>
-          </Tile>
-        )}
-        {rest.map((ea, i) => (
-          <Tile
-            key={ea.id}
-            solid={i === 1 ? "cyan" : "glass"}
-            className="col-span-6 md:col-span-2 p-8 min-h-[360px] flex flex-col justify-between relative"
-            testId={`hybrid-ea-${ea.id}`}
-          >
-            <Link to={href(`/ea/${ea.id}`)} className="absolute inset-0 z-10" aria-label={ea.name_en} />
-            <div>
-              <div className="text-[12px] font-semibold tracking-widest uppercase font-mono" style={{ color: ACCENT }}>
-                {ea.symbol}
-              </div>
-              <h4 className="mt-2 font-semibold tracking-tight text-[26px] text-white" style={{ letterSpacing: "-0.02em" }}>
-                {lang === "zh" ? ea.name_zh : ea.name_en}
-              </h4>
-              <p className="mt-3 text-[15px] leading-relaxed text-white/70">
-                {lang === "zh" ? ea.strategy_zh : ea.strategy_en}
-              </p>
-            </div>
-            <div className="mt-6 flex items-baseline justify-between">
-              <div>
-                <div className="font-semibold text-[28px]" style={{ color: GOLD }}>
-                  {ea.profit_monthly}
-                </div>
-                <div className="text-[12px] text-white/55">
-                  {lang === "zh" ? "月化收益" : "Monthly"}
-                </div>
-              </div>
-              <span className="text-[14px] font-medium inline-flex items-center gap-0.5" style={{ color: ACCENT }}>
-                {t.ea.cta} <ChevronRight size={14} />
-              </span>
-            </div>
-          </Tile>
-        ))}
-      </div>
+      <ListedStrategies entries={eas} testPrefix="hybrid-ea-" />
     </section>
-  );
-}
-function HStat({ v, l, c }) {
-  return (
-    <div>
-      <div className="font-semibold text-[28px]" style={{ color: c, letterSpacing: "-0.01em" }}>{v}</div>
-      <div className="text-[12px] text-white/60 mt-1">{l}</div>
-    </div>
   );
 }
 
@@ -540,6 +474,7 @@ export default function Hybrid() {
       <main className="pt-12">
         <HybridHero />
         <EABento />
+        <ObserverStrategies className="mx-auto max-w-6xl px-6 pb-16" />
         <IndicatorsBento />
         <HybridBroker />
         <HybridTutorials />

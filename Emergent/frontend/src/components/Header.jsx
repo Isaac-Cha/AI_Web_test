@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import SiteAccountActions from "@/components/SiteAccountActions";
 import { useLang } from "@/context/LanguageContext";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -51,13 +52,13 @@ export default function Header() {
             <img src="/img/brand-logo.png" alt="无限量化" className="w-full h-full object-contain" draggable={false} />
             <span className="absolute inset-0 ring-1 ring-white/15 rounded-md" />
           </div>
-          <div className="leading-tight text-left">
+          <div className="hidden sm:block leading-tight text-left">
             <div className="font-display font-bold text-white text-base tracking-tight">无限量化</div>
             <div className="font-mono text-[10px] tracking-[0.25em] text-cyan2 uppercase">MetaTrader</div>
           </div>
         </button>
 
-        <nav className="hidden lg:flex items-center gap-8">
+        <nav className="hidden lg:flex items-center gap-3 2xl:gap-7">
           {NAV_ITEMS.map((it) => (
             <button
               key={it.id}
@@ -69,6 +70,9 @@ export default function Header() {
               <span className="absolute left-0 -bottom-1 h-px w-0 bg-cyan2 transition-all group-hover:w-full" />
             </button>
           ))}
+          <Link to="/observer" className="text-sm text-cyan-200 hover:text-white">
+            {lang === "zh" ? "观摩分析" : "Account Analysis"}
+          </Link>
           <Link to={href("/articles")} className="text-sm text-gray-300 hover:text-white transition-colors">
             {lang === "zh" ? "内容库" : "Knowledge"}
           </Link>
@@ -94,14 +98,7 @@ export default function Header() {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <button
-            onClick={() => window.dispatchEvent(new Event("open-wechat-panel"))}
-            data-testid="open-account-cta"
-            className="hidden md:inline-flex items-center px-4 py-2 rounded-full bg-gold hover:bg-gold-300 text-black text-sm font-semibold transition-transform hover:-translate-y-0.5"
-          >
-            {t.nav.openAccount}
-          </button>
-
+          <SiteAccountActions />
           <button
             className="lg:hidden p-2 text-white"
             onClick={() => setMobileOpen((v) => !v)}
@@ -126,6 +123,9 @@ export default function Header() {
                 {t.nav[it.id]}
               </button>
             ))}
+            <Link onClick={() => setMobileOpen(false)} to="/observer" className="text-left text-cyan-200 py-1.5 border-b border-white/5">
+              {lang === "zh" ? "观摩分析" : "Account Analysis"}
+            </Link>
             <Link onClick={() => setMobileOpen(false)} to={href("/articles")} className="text-left text-gray-200 py-1.5 border-b border-white/5">
               {lang === "zh" ? "内容库" : "Knowledge"}
             </Link>

@@ -3,11 +3,14 @@ import axios from "axios";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
-  ArrowRight, Search, AlertTriangle, Shield, Wallet,
+  ArrowRight, Search,
 } from "lucide-react";
 import { useLang } from "@/context/LanguageContext";
 import VersionSwitcher, { useVariant, useHref } from "@/components/VersionSwitcher";
 import { Input } from "@/components/ui/input";
+import ListedStrategies from "@/components/ListedStrategies";
+import ObserverStrategies from "@/components/ObserverStrategies";
+import SiteAccountActions from "@/components/SiteAccountActions";
 import { API } from "@/lib/api";
 
 const sf = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', Arial, sans-serif";
@@ -31,7 +34,10 @@ function ListNav({ variant, homeHref }) {
             <div className={`font-mono text-[10px] tracking-[0.25em] uppercase ${isApple ? "text-[#0071E3]" : "text-cyan2"}`}>MetaTrader</div>
           </div>
         </Link>
-        <div className="hidden md:block"><VersionSwitcher dark={!isApple} /></div>
+        <div className="flex items-center gap-3">
+          <div className="hidden md:block"><VersionSwitcher dark={!isApple} /></div>
+          <SiteAccountActions isApple={isApple} />
+        </div>
       </div>
     </header>
   );
@@ -81,7 +87,7 @@ export default function EAList() {
   const [risk, setRisk] = useState("All");
 
   useEffect(() => {
-    axios.get(`${API}/eas`).then((r) => setEas(r.data));
+    axios.get(`${API}/eas`).then((r) => setEas(r.data)).catch(() => {});
     window.scrollTo(0, 0);
   }, []);
 
@@ -153,6 +159,10 @@ export default function EAList() {
         </section>
       )}
 
+      {!featured && <h1 className="mx-auto max-w-7xl px-6 pt-24 text-4xl font-bold md:px-10">
+        {lang === "zh" ? t.ea.title : "All EA Strategies"}
+      </h1>}
+
       {/* Filter bar */}
       <section className="max-w-7xl mx-auto px-6 md:px-10 mt-10">
         <div className={`rounded-2xl p-5 flex flex-col md:flex-row md:items-center gap-4 ${
@@ -188,63 +198,16 @@ export default function EAList() {
       </section>
 
       {/* List */}
-      <section className="max-w-7xl mx-auto px-6 md:px-10 py-10 pb-24">
+      {eas.length > 0 && <section className="max-w-7xl mx-auto px-6 md:px-10 py-10">
         {filtered.length === 0 ? (
           <div className={`text-center py-24 font-mono ${isApple ? "text-black/50" : "text-gray-500"}`}>
             {lang === "zh" ? "未找到匹配的策略" : "No strategies match your filters"}
           </div>
         ) : (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filtered.map((ea, i) => (
-              <motion.div
-                key={ea.id}
-                initial={{ opacity: 0, y: 18 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ duration: 0.5, delay: (i % 3) * 0.06 }}
-                className={`group relative rounded-2xl overflow-hidden transition-all ${
-                  isApple
-                    ? "bg-white border border-black/5 shadow-[0_6px_30px_-12px_rgba(0,0,0,0.15)] hover:border-[#0071E3]/40 hover:shadow-[0_14px_40px_-14px_rgba(0,113,227,0.3)]"
-                    : "border border-white/10 bg-white/[0.03] hover:border-cyan2/50"
-                }`}
-                data-testid={`ea-list-item-${ea.id}`}
-              >
-                <Link to={href(`/ea/${ea.id}`)} className="absolute inset-0 z-10" aria-label={ea.name_en} />
-                <div className="relative aspect-[16/9] overflow-hidden">
-                  <img src={ea.cover} alt={ea.name_en} className={`w-full h-full object-cover transition-all duration-500 group-hover:scale-105 ${isApple ? "opacity-95 group-hover:opacity-100" : "opacity-70 group-hover:opacity-100"}`} />
-                  <div className={`absolute inset-0 bg-gradient-to-t ${isApple ? "from-white/80 to-transparent" : "from-obsidian-900 to-transparent"}`} />
-                  <div className="absolute top-3 left-3 flex items-center gap-2">
-                    <span className={`px-2 py-0.5 rounded-full backdrop-blur text-[10px] font-mono tracking-widest ${isApple ? "bg-white/80 text-[#0071E3]" : "bg-black/60 text-gold"}`}>{ea.symbol}</span>
-                  </div>
-                  <div className={`absolute bottom-3 right-3 font-mono text-xl font-bold ${isApple ? "text-[#0071E3]" : "text-gradient-gold"}`}>{ea.profit_monthly}</div>
-                </div>
-                <div className="p-5">
-                  <div className={isApple ? "font-mono text-[11px] tracking-[0.25em] uppercase text-black/50 mb-1" : "section-label mb-1"}>{ea.platform}</div>
-                  <h3 className={`font-display text-lg font-bold ${isApple ? "text-black" : "text-white"}`}>{lang === "zh" ? ea.name_zh : ea.name_en}</h3>
-                  <p className={`mt-2 text-xs leading-relaxed line-clamp-2 ${isApple ? "text-black/60" : "text-gray-400"}`}>
-                    {lang === "zh" ? ea.strategy_zh : ea.strategy_en}
-                  </p>
-                  <div className={`mt-4 pt-4 grid grid-cols-3 gap-2 border-t ${isApple ? "border-black/10" : "border-white/10"}`}>
-                    <MiniStat isApple={isApple} icon={AlertTriangle} v={ea.max_drawdown} l={t.ea.col.dd} c={isApple ? "text-rose-600" : "text-red-300"} />
-                    <MiniStat isApple={isApple} icon={Shield} v={ea.risk_level.split(" ")[0]} l={t.ea.col.risk} c={isApple ? "text-emerald-600" : "text-emerald-300"} />
-                    <MiniStat isApple={isApple} icon={Wallet} v={ea.min_capital} l={t.ea.col.min} c={isApple ? "text-[#0071E3]" : "text-cyan2"} />
-                  </div>
-                </div>
-              </motion.div>
-            ))}
-          </div>
+          <ListedStrategies entries={filtered} isApple={isApple} testPrefix="ea-list-item-" />
         )}
-      </section>
-    </div>
-  );
-}
-
-function MiniStat({ icon: Icon, v, l, c, isApple }) {
-  return (
-    <div>
-      <Icon size={12} className={c} />
-      <div className={`font-mono text-sm font-semibold mt-1 ${c}`}>{v}</div>
-      <div className={`text-[9px] uppercase tracking-wider ${isApple ? "text-black/50" : "text-gray-500"}`}>{l}</div>
+      </section>}
+      <ObserverStrategies isApple={isApple} query={q} platform={platform} className="mx-auto mt-10 max-w-7xl px-6 pb-24 md:px-10" />
     </div>
   );
 }
