@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, Navigate } from "react-router-dom";
 import axios from "axios";
 import { format } from "date-fns";
 import { motion } from "framer-motion";
@@ -189,6 +189,10 @@ export default function EADetail() {
       return "-";
     }
   };
+
+  if (/^(public|shared)-/.test(id)) {
+    return <Navigate to={"/observer?account=" + encodeURIComponent(id)} replace />;
+  }
 
   if (loading) {
     return (

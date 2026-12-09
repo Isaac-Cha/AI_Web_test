@@ -100,6 +100,87 @@ class SiteChecks(unittest.TestCase):
                                                             "contact_fields": []}).status_code, 200)
         self.assertEqual(guest.get(url).json()["uploader"]["contacts"], {})
 
+    def test_admin_observer_management_and_contact_scope(self):
+        app = create_app(self.directory, ORIGIN, admin_token="isolated-admin-test")
+        admin_headers = {"Origin": ORIGIN, "x-admin-token": "isolated-admin-test"}
+        base = PREFIX + "/admin/accounts"
+        catalog = Path(self.directory) / "public-catalog.json"
+        account = {"id": "public-1", "label": "原始策略名", "platform": "MT4"}
+        catalog.write_text(json.dumps([{"account": account, "review": {"thesis": "示例"}, "ea_strategy": True,
+                                       "reports": {key: {"account": account} for key in ("day", "week", "month", "quarter", "year")}}]),
+                           encoding="utf-8")
+        with TestClient(app, headers={"Origin": ORIGIN}) as client:
+            self.assertEqual(client.get(base).status_code, 401)
+            self.assertEqual(self.register(client, "one@example.com").status_code, 200)
+            self.assertEqual(client.get(base).status_code, 401)
+            code = client.post(PREFIX + "/pairing").json()["code"]
+            self.assertEqual(client.post(PREFIX + "/ingest", content=bundle(), headers={"Authorization": "Bearer " + code}).status_code, 200)
+            member_account = PREFIX + "/accounts/1"
+            deadline = monotonic() + 8
+            while monotonic() < deadline:
+                detail = client.get(member_account + "/report").json()
+                if (detail["calculation"] or {}).get("state") == "done":
+                    break
+                sleep(.025)
+            else:
+                self.fail("Customer report was not calculated")
+            items = client.get(base, headers=admin_headers).json()
+            self.assertEqual([(row["id"], row["kind"]) for row in items],
+                             [("public-1", "curated"), ("customer-1-1", "customer")])
+            self.assertEqual(items[1]["uploader"], {"nickname": "测试昵称"})
+            customer = base + "/customer-1-1"
+            profile = client.get(customer + "/report", headers=admin_headers).json()["uploader"]
+            self.assertEqual(profile["nickname"], "测试昵称")
+            self.assertEqual(profile["contacts"]["email"], "one@example.com")
+            self.assertEqual(client.get(base + "/customer-999-1/report", headers=admin_headers).status_code, 404)
+            self.assertEqual(client.get(customer + "/report").status_code, 401)
+            self.assertEqual(client.put(customer, headers=admin_headers, json={"label": "客户备注", "visible": True}).status_code, 200)
+            public = PREFIX + "/public/accounts"
+            self.assertEqual(len(client.get(public).json()), 1)
+            shared = client.put(member_account + "/visibility", json={"public": True, "label": "客户公开"}).json()["id"]
+            shared_report = public + f"/{shared}/report"
+            self.assertEqual(client.get(shared_report).json()["uploader"]["contacts"], {})
+            self.assertEqual(client.put(customer, headers=admin_headers, json={"visible": True, "archived": True}).status_code, 200)
+            self.assertEqual(client.get(shared_report).status_code, 404)
+            self.assertTrue(client.get(member_account + "/report").json()["visibility"]["moderated"])
+            republished = client.put(member_account + "/visibility", json={"public": True, "label": "客户公开更新"})
+            self.assertTrue(republished.json()["moderated"])
+            self.assertEqual(client.get(shared_report).status_code, 404)
+            self.assertEqual(client.put(customer, headers=admin_headers, json={"visible": True}).status_code, 200)
+            self.assertEqual(client.get(shared_report).status_code, 200)
+            curated = base + "/public-1"
+            self.assertEqual(client.put(curated, headers=admin_headers, json={"label": "更新策略名", "visible": True, "featured": False}).status_code, 200)
+            self.assertEqual(client.get(public + "/public-1/report").json()["report"]["account"]["label"], "更新策略名")
+            self.assertEqual(client.get(PREFIX + "/public/strategies").json(), [])
+            self.assertEqual(client.put(curated, headers=admin_headers, json={"visible": False}).status_code, 200)
+            self.assertEqual(client.get(public + "/public-1/report").status_code, 404)
+
+    def test_admin_upload_probe_replaces_only_its_platform(self):
+        app = create_app(self.directory, ORIGIN, admin_token="isolated-admin-test")
+        with TestClient(app, headers={"Origin": ORIGIN}) as client:
+            admin_headers = {"x-admin-token": "isolated-admin-test", "Content-Type": "application/octet-stream"}
+            probes = PREFIX + "/probe"
+            admin = PREFIX + "/admin/probes"
+            upload = admin + "/mt4?version=1.11"
+            mt4 = client.get(probes + "/mt4").content
+            mt5 = client.get(probes + "/mt5").content
+            self.assertEqual(client.post(upload, content=mt4).status_code, 401)
+            self.assertEqual(client.post(upload, content=mt4, headers={**admin_headers, "Origin": "https://elsewhere.example"}).status_code, 403)
+            self.assertEqual(client.post(upload, content=mt5, headers=admin_headers).status_code, 422)
+            self.assertEqual(client.post(admin + "/mt4?version=1.10", content=mt4, headers=admin_headers).status_code, 409)
+            added = client.post(upload, content=mt4, headers=admin_headers)
+            self.assertEqual(added.status_code, 200, added.text)
+            self.assertEqual(added.json()["version"], "1.11")
+            self.assertEqual(client.post(upload, content=mt4, headers=admin_headers).status_code, 200)
+            self.assertEqual(client.post(upload, content=mt4 + b"x", headers=admin_headers).status_code, 409)
+            self.assertEqual(client.get(probes + "/mt4/version").text, "111")
+            self.assertEqual(client.get(probes + "/mt5/version").text, "110")
+            self.assertEqual(client.get(probes + "/mt4").content, mt4)
+            self.assertEqual(len(client.get(admin, headers=admin_headers).json()["mt4"]["history"]), 1)
+        with TestClient(create_app(self.directory, ORIGIN)) as reloaded:
+            self.assertEqual(reloaded.get(probes + "/mt4/version").text, "111")
+            self.assertEqual(reloaded.get(admin).status_code, 503)
+
     def test_import_reports_and_review_are_independent_and_owned(self):
         self.assertEqual(self.client.get(PREFIX + "/accounts").status_code, 401)
         self.assertEqual(self.register(self.client, "one@example.com").status_code, 200)
@@ -127,7 +208,16 @@ class SiteChecks(unittest.TestCase):
             self.assertNotIn("login", listing[0])
             detail = guest.get(PREFIX + f"/public/accounts/{shared_id}/report?period=week")
             self.assertEqual(detail.status_code, 200)
-            self.assertNotIn("terminal_funding", detail.json()["report"])
+            public_report = detail.json()["report"]
+            visible = public_report["summary"]
+            self.assertEqual((visible["first_deposit"], visible["gain"], visible["complete_positions"]), (1000, 240, 2))
+            self.assertEqual(visible["averages"]["day"], {"lots": 1, "profit": 120})
+            self.assertEqual(visible["after_open"], {"deposit": 0, "withdrawal": 0})
+            self.assertEqual(visible["position_streak"], {"count": 0, "amount": 0, "worst": 0})
+            for field in ("terminal_funding", "active", "risk", "evidence"):
+                self.assertNotIn(field, public_report)
+            for field in ("login", "server"):
+                self.assertNotIn(field, public_report["account"])
             self.assertEqual(guest.get(PREFIX + "/public/strategies").json(), [])
             self.assertEqual(self.client.put(publish, json={"public": False}).status_code, 200)
             self.assertEqual(guest.get(PREFIX + f"/public/accounts/{shared_id}/report").status_code, 404)
@@ -141,6 +231,13 @@ class SiteChecks(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 self.wait_for("/accounts/1/evaluation", lambda row: row.get("state") == "done")
                 self.assertEqual(self.client.post(PREFIX + "/accounts/1/evaluation").json(), {"state": "done"})
+                republished = self.client.put(publish, json={"public": True, "label": "Test strategy"})
+                self.assertEqual(republished.status_code, 200, republished.text)
+                published = guest.get(PREFIX + "/public/strategies").json()
+                self.assertEqual([row["id"] for row in published], [shared_id])
+                self.assertEqual((published[0]["score"], published[0]["label"]), (70, "Test strategy"))
+                self.assertEqual(self.client.put(publish, json={"public": False}).status_code, 200)
+                self.assertEqual(guest.get(PREFIX + "/public/strategies").json(), [])
                 gpt.assert_called_once()
                 self.assertNotIn("123", str(gpt.call_args.args[0].keys()))
             other = TestClient(self.app, headers={"Origin": ORIGIN})

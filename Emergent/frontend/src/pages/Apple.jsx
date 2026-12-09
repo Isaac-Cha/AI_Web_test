@@ -12,7 +12,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Globe, ArrowRight, ChevronRight, Plus } from "lucide-react";
-import ListedStrategies from "@/components/ListedStrategies";
 import ObserverStrategies from "@/components/ObserverStrategies";
 import { API } from "@/lib/api";
 
@@ -174,10 +173,6 @@ function Tile({ children, dark = false, className = "", testId }) {
 function EABento() {
   const { lang, t } = useLang();
   const href = useHref();
-  const [eas, setEas] = useState([]);
-  useEffect(() => {
-    axios.get(`${API}/eas`).then((r) => setEas(r.data)).catch(() => {});
-  }, []);
   return (
     <section id="ea" className="max-w-[1024px] mx-auto px-5 mt-8">
       <div className="flex items-end justify-between mb-6 px-1" style={{ fontFamily: sf }}>
@@ -191,7 +186,7 @@ function EABento() {
           {t.ea.viewAll} <ChevronRight size={15} />
         </Link>
       </div>
-      <ListedStrategies entries={eas} isApple testPrefix="apple-ea-" />
+      <ObserverStrategies isApple />
     </section>
   );
 }
@@ -457,7 +452,6 @@ export default function Apple() {
       <main className="pt-12">
         <AppleHero />
         <EABento />
-        <ObserverStrategies isApple className="mx-auto max-w-6xl px-6 pb-16" />
         <IndicatorsBento />
         <AppleBroker />
         <AppleTutorials />

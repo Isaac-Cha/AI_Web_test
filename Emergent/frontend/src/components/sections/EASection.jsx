@@ -1,21 +1,13 @@
-import React, { useEffect, useState } from "react";
-import axios from "axios";
+import React from "react";
 import { Link } from "react-router-dom";
 import { useLang } from "@/context/LanguageContext";
 import { useHref } from "@/components/VersionSwitcher";
 import { ArrowRight } from "lucide-react";
-import ListedStrategies from "@/components/ListedStrategies";
 import ObserverStrategies from "@/components/ObserverStrategies";
-import { API } from "@/lib/api";
 
 export default function EASection() {
   const { t } = useLang();
   const href = useHref();
-  const [eas, setEas] = useState([]);
-
-  useEffect(() => {
-    axios.get(`${API}/eas`).then((r) => setEas(r.data)).catch(() => {});
-  }, []);
 
   return (
     <section id="ea" data-testid="ea-section" className="relative py-24 md:py-32 bg-obsidian-800/60">
@@ -37,8 +29,7 @@ export default function EASection() {
           </Link>
         </div>
 
-        <ListedStrategies entries={eas} />
-        <ObserverStrategies className="mt-10" />
+        <ObserverStrategies />
       </div>
     </section>
   );

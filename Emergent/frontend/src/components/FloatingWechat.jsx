@@ -4,13 +4,17 @@ import { useLocation } from "react-router-dom";
 
 export default function FloatingWechat() {
   const [open, setOpen] = useState(true);
-  const isObserver = useLocation().pathname.startsWith("/observer");
+  const { pathname } = useLocation();
+  const isObserver = pathname.startsWith("/observer");
+  const isAdmin = pathname === "/admin" || pathname.startsWith("/admin/");
   useEffect(() => setOpen(true), [isObserver]);
   useEffect(() => {
     const handler = () => setOpen(true);
     window.addEventListener("open-wechat-panel", handler);
     return () => window.removeEventListener("open-wechat-panel", handler);
   }, []);
+  if (isAdmin) return null;
+
   return (
     <div className="fixed bottom-3 right-3 sm:bottom-6 sm:right-6 z-40 flex flex-col items-end gap-3" data-testid="floating-wechat">
       {open && (

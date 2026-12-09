@@ -14,16 +14,18 @@ from time import time
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from history_inbox import HISTORY_LIMIT
+from probe_releases import PROBE_SIGNATURES, current_release, download_release, version_text
 from public_history import import_public_history
 from report_jobs import PERIODS, ReplacedJob, calculate, claim, enqueue_report, report_job
 from risk import reference_revisions
+from site_admin import admin_router, curated_entries, management_key
 from site_evaluation import RUBRIC, evaluate, evidence, settings
-from site_public import account_list_fields, clean_assessment, public_catalog, public_entry, published_list_fields
+from site_public import account_list_fields, clean_assessment, public_entry, published_list_fields
 from statistics_images import image_type
 from storage import connect, find_matching_account, upsert_account
 
@@ -37,23 +39,6 @@ LOG = logging.getLogger(__name__)
 ARTIFACTS = Path(__file__).with_name("collectors")
 REFERENCE_SOURCE = "已校对的服务器参考行情"
 CONTACT_FIELDS = ("email", "wechat", "qq", "phone")
-
-
-def probe_version():
-    source = (ARTIFACTS / "ObserverPublicHistory.mqh").read_text(encoding="utf-8-sig")
-    match = re.search(r"^#define PROBE_VERSION (\d+)$", source, re.MULTILINE)
-    if not match:
-        raise HTTPException(503, "探针版本暂不可用")
-    return int(match[1])
-
-
-def probe_artifact(platform):
-    if platform not in ("mt4", "mt5"):
-        raise HTTPException(404)
-    file = ARTIFACTS / f"ObserverPublicHistory.ex{platform[-1]}"
-    if not file.is_file():
-        raise HTTPException(503, "探针编译包暂不可用")
-    return file
 
 
 def uploader_profile(row, fields=CONTACT_FIELDS):
@@ -109,6 +94,12 @@ def open_users(root):
     CREATE TABLE IF NOT EXISTS evaluation_limits(owner INTEGER, day INTEGER, hits INTEGER, PRIMARY KEY(owner,day));
     CREATE TABLE IF NOT EXISTS avatars(owner INTEGER PRIMARY KEY, mime TEXT NOT NULL,
         content BLOB NOT NULL, version TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS observer_admin_accounts(
+        account_key TEXT PRIMARY KEY, label TEXT NOT NULL, visible INTEGER NOT NULL,
+        archived INTEGER NOT NULL, featured INTEGER, updated_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS observer_probe_releases(
+        platform TEXT NOT NULL, version INTEGER NOT NULL, sha256 TEXT NOT NULL,
+        content BLOB NOT NULL, uploaded_at INTEGER NOT NULL, PRIMARY KEY(platform,version));
     CREATE TABLE IF NOT EXISTS published_strategies(owner INTEGER NOT NULL, account INTEGER NOT NULL,
         slug TEXT NOT NULL UNIQUE, label TEXT NOT NULL, preview TEXT, body TEXT, updated INTEGER NOT NULL,
         PRIMARY KEY(owner,account));
@@ -314,8 +305,10 @@ def apply_quote_profile(db, account, platform, server, rules):
                        ((account, symbol) for symbol in stale))
 
 
-def create_app(root=ROOT, origin=None, catalog_path=None):
+def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
     root = Path(root)
+    if admin_token is None:
+        admin_token = os.getenv("ADMIN_TOKEN", "")
     catalog_path = catalog_path or os.getenv("OBSERVER_PUBLIC_CATALOG") or root / "public-catalog.json"
     origins = tuple(value.strip().rstrip("/") for value in
                     (origin or os.getenv("OBSERVER_SITE_ORIGIN", "https://www.cg-fintech.com")).split(","))
@@ -449,29 +442,52 @@ def create_app(root=ROOT, origin=None, catalog_path=None):
 
     @app.get(PREFIX + "/public/accounts")
     def public_accounts():
-        curated = [published_list_fields(entry) for entry in public_catalog(catalog_path)]
         with closing(open_users(root)) as db:
+            curated = [published_list_fields(entry) for entry in curated_entries(catalog_path, db)]
             shared = [published_list_fields(json.loads(row["legacy_body"])) if row["legacy_body"] else json.loads(row["preview"])
-                      for row in db.execute("""SELECT preview,CASE WHEN json_type(preview,'$.style') IS NULL THEN body END legacy_body
-                                            FROM published_strategies WHERE preview IS NOT NULL ORDER BY updated DESC,slug""")]
+                      for row in db.execute("""SELECT p.preview,
+                                                CASE WHEN json_type(p.preview,'$.style') IS NULL THEN p.body END legacy_body
+                                              FROM published_strategies p LEFT JOIN observer_admin_accounts m
+                                                ON m.account_key='customer-'||p.owner||'-'||p.account
+                                              WHERE p.preview IS NOT NULL AND COALESCE(m.visible,1)=1 AND COALESCE(m.archived,0)=0
+                                              ORDER BY p.updated DESC,p.slug""")]
         return curated + shared
 
     @app.get(PREFIX + "/public/strategies")
     def public_strategies():
-        return [dict(published_list_fields(entry), thesis=entry["review"]["thesis"])
-                for entry in public_catalog(catalog_path) if entry.get("ea_strategy")]
+        with closing(open_users(root)) as db:
+            curated = [dict(published_list_fields(entry), thesis=(entry.get("review") or {}).get("thesis", ""))
+                       for entry in curated_entries(catalog_path, db) if entry["ea_strategy"]]
+            shared = []
+            for row in db.execute("""SELECT p.body FROM published_strategies p
+                                     LEFT JOIN observer_admin_accounts m
+                                       ON m.account_key='customer-'||p.owner||'-'||p.account
+                                     WHERE p.body IS NOT NULL
+                                       AND COALESCE(m.visible,1)=1 AND COALESCE(m.archived,0)=0
+                                     ORDER BY p.updated DESC""",):
+                entry = json.loads(row["body"])
+                if not entry.get("review"):
+                    continue
+                shared.append(dict(published_list_fields(entry),
+                                   thesis=(entry.get("review") or {}).get("thesis", "")))
+        return curated + shared
 
     @app.get(PREFIX + "/public/accounts/{account}/report")
     def public_report(account: str, period: str = "day"):
         if period not in PERIODS:
             raise HTTPException(400, "统计周期无效")
-        for entry in public_catalog(catalog_path):
-            if entry["account"]["id"] == account:
-                return {"report": entry["reports"][period], "review": entry["review"]}
+        if account.startswith("public-"):
+            with closing(open_users(root)) as db:
+                for entry in curated_entries(catalog_path, db):
+                    if entry["account"]["id"] == account:
+                        return {"report": entry["reports"][period], "review": entry["review"]}
         if re.fullmatch(r"shared-[A-Za-z0-9_-]{22}", account):
             with closing(open_users(root)) as db:
                 row = db.execute("""SELECT p.body,u.nickname FROM published_strategies p
-                                   JOIN users u ON p.owner=u.id WHERE p.slug=? AND p.body IS NOT NULL""", (account,)).fetchone()
+                                   JOIN users u ON p.owner=u.id
+                                   LEFT JOIN observer_admin_accounts m ON m.account_key='customer-'||p.owner||'-'||p.account
+                                   WHERE p.slug=? AND p.body IS NOT NULL
+                                     AND COALESCE(m.visible,1)=1 AND COALESCE(m.archived,0)=0""", (account,)).fetchone()
             if row:
                 entry = json.loads(row["body"])
                 uploader = entry.get("uploader") or {"nickname": row["nickname"] or "观摩用户", "contacts": {}}
@@ -480,20 +496,23 @@ def create_app(root=ROOT, origin=None, catalog_path=None):
 
     @app.get(PREFIX + "/probe/versions")
     def probe_versions():
-        release = probe_version()
-        version = f"{release // 100}.{release % 100:02d}"
-        return {platform: {"version": version, "available": (ARTIFACTS / f"ObserverPublicHistory.ex{platform[-1]}").is_file()}
-                for platform in ("mt4", "mt5")}
+        with closing(open_users(root)) as db:
+            releases = {name: current_release(db, ARTIFACTS, name) for name in PROBE_SIGNATURES}
+        return {name: {"version": version_text(release["version"]), "available": release["available"]}
+                for name, release in releases.items()}
 
     @app.get(PREFIX + "/probe/{platform}/version", response_class=PlainTextResponse)
     def probe_current_version(platform: str):
-        probe_artifact(platform)
-        return str(probe_version())
+        with closing(open_users(root)) as db:
+            release = current_release(db, ARTIFACTS, platform)
+        if not release["available"]:
+            raise HTTPException(503, "探针编译包暂不可用")
+        return str(release["version"])
 
     @app.get(PREFIX + "/probe/{platform}")
     def probe(platform: str):
-        file = probe_artifact(platform)
-        return FileResponse(file, media_type="application/octet-stream", filename=file.name)
+        with closing(open_users(root)) as db:
+            return download_release(db, ARTIFACTS, platform)
 
     @app.post(PREFIX + "/pairing")
     def pairing(request: Request):
@@ -548,25 +567,34 @@ def create_app(root=ROOT, origin=None, catalog_path=None):
             buffer.extend(chunk)
         return await run_in_threadpool(accept, device["owner"], token, device["expires"], bytes(buffer))
 
+    def tenant_summaries(db):
+        result = []
+        for row in db.execute("SELECT id,platform,server,login,label,currency,account_type FROM accounts ORDER BY id DESC"):
+            item = dict(row)
+            state, saved = report_from(db, row["id"], "day")
+            item["state"] = state["state"] if state else None
+            if saved:
+                body = json.loads(saved["body"])
+                item["profit_curve_thumbnail"] = body.get("profit_curve_thumbnail")
+                review = db.execute("""SELECT result FROM site_evaluations
+                                       WHERE account=? AND signature=? AND state='done'""",
+                                    (row["id"], signature(saved))).fetchone()
+                assessment = json.loads(review[0]) if review else None
+                item.update(account_list_fields(item, body, assessment))
+                item["score"] = assessment.get("score") if assessment else None
+            result.append(item)
+        return result
+
     @app.get(PREFIX + "/accounts")
     def accounts(request: Request):
         owner = authenticated(request)["id"]
-        result = []
         with closing(tenant(root, owner)) as db:
-            for row in db.execute("SELECT id,platform,server,login,label,currency,account_type FROM accounts ORDER BY id DESC"):
-                item = dict(row)
-                state, saved = report_from(db, row["id"], "day")
-                item["state"] = state["state"] if state else None
-                if saved:
-                    body = json.loads(saved["body"])
-                    item["profit_curve_thumbnail"] = body.get("profit_curve_thumbnail")
-                    review = db.execute("""SELECT result FROM site_evaluations WHERE account=? AND signature=? AND state='done'""",
-                                        (row["id"], signature(saved))).fetchone()
-                    assessment = json.loads(review[0]) if review else None
-                    item.update(account_list_fields(item, body, assessment))
-                    item["score"] = assessment.get("score") if assessment else None
-                result.append(item)
-        return result
+            return tenant_summaries(db)
+
+    def publication_blocked(db, owner, account):
+        rule = db.execute("SELECT visible,archived FROM observer_admin_accounts WHERE account_key=?",
+                          (management_key(owner, account),)).fetchone()
+        return bool(rule and (not rule["visible"] or rule["archived"]))
 
     @app.get(PREFIX + "/accounts/{account}/report")
     def account_report(account: int, request: Request, period: str = "day"):
@@ -579,8 +607,10 @@ def create_app(root=ROOT, origin=None, catalog_path=None):
         with closing(open_users(root)) as db:
             row = db.execute("SELECT slug,label,preview,body,updated FROM published_strategies WHERE owner=? AND account=?",
                              (owner, account)).fetchone()
+            blocked = publication_blocked(db, owner, account)
         visibility = {"public": bool(row and row["preview"]), "id": row["slug"] if row else None,
-                      "label": row["label"] if row else "", "updated": row["updated"] if row else None}
+                      "label": row["label"] if row else "", "updated": row["updated"] if row else None,
+                      "moderated": blocked}
         published = json.loads(row["body"]) if row and row["body"] else {}
         visibility["contact_fields"] = list(published.get("uploader", {}).get("contacts", {}))
         return {"calculation": state, "report": json.loads(saved["body"]) if saved else None,
@@ -618,7 +648,8 @@ def create_app(root=ROOT, origin=None, catalog_path=None):
             if not change.public:
                 db.execute("UPDATE published_strategies SET preview=NULL,body=NULL,updated=? WHERE owner=? AND account=?",
                            (updated, owner, account))
-                return {"public": False, "id": slug, "label": row["label"] if row else "", "updated": updated}
+                return {"public": False, "id": slug, "label": row["label"] if row else "", "updated": updated,
+                        "moderated": publication_blocked(db, owner, account)}
             slug = slug or "shared-" + secrets.token_urlsafe(16)
             metadata = {key: raw[key] for key in ("platform", "currency", "account_type")}
             entry = public_entry(dict(metadata, id=slug, label=label), reports, private_review)
@@ -628,7 +659,8 @@ def create_app(root=ROOT, origin=None, catalog_path=None):
                           body=excluded.body,updated=excluded.updated""",
                        (owner, account, slug, label, json.dumps(entry["account"], ensure_ascii=False),
                         json.dumps(entry, ensure_ascii=False, allow_nan=False), updated))
-        return {"public": True, "id": slug, "label": label, "updated": updated,
+            blocked = publication_blocked(db, owner, account)
+        return {"public": True, "id": slug, "label": label, "updated": updated, "moderated": blocked,
                 "contact_fields": list(entry["uploader"]["contacts"])}
 
     def signature(saved):
@@ -689,6 +721,12 @@ def create_app(root=ROOT, origin=None, catalog_path=None):
         jobs.schedule("reviews", owner)
         return {"state": "queued"}
 
+    app.include_router(admin_router(
+        PREFIX, admin_token.strip().encode(), root, catalog_path, ARTIFACTS,
+        users_db=lambda: open_users(root), tenant_db=lambda owner: tenant(root, owner),
+        tenant_summaries=tenant_summaries, report_from=report_from, report_signature=signature,
+        uploader_profile=uploader_profile, check_origin=check_origin,
+    ))
     return app
 
 

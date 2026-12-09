@@ -18,7 +18,12 @@ LIST_FIELDS = ("trade_days", "net_profit", "day_return", "week_return", "month_r
                "annual_return", "total_return", "max_drawdown", "balance", "balance_source", "max_loss")
 SUMMARY_FIELDS = ("balance", "initial", "profit", "win_rate", "under_three_minutes_rate", "deposit", "deposit_count",
                   "withdrawal", "withdrawal_count", "count", "lots", "lot_min", "lot_max", "mean_lot", "factor",
-                  "payoff", "duration", "trade_days", "trade_gain", "trade_loss", "reconciliation")
+                  "payoff", "duration", "trade_days", "trade_gain", "trade_loss", "reconciliation",
+                  "first_deposit", "equity", "booked_return", "unresolved", "unresolved_amount",
+                  "gain", "loss", "per_lot", "mean_gain", "mean_loss", "min_equity", "max_floating",
+                  "max_margin", "max_used", "min_margin", "current_float", "complete_positions", "wins", "losses",
+                  "frequency", "buy", "sell", "symbols", "separate_fees", "under_three_minutes_count",
+                  "timed_closed_count")
 PERIOD_FIELDS = ("date", "count", "lots", "profit", "booked_return", "deposit", "withdrawal",
                  "balance", "daily_loss", "daily_loss_rate")
 
@@ -30,13 +35,22 @@ def pick(data, fields):
 def project_report(report, public_account):
     summary = report.get("summary") or {}
     visible = pick(summary, SUMMARY_FIELDS)
-    if equity := summary.get("equity_dd"):
-        visible["equity_dd"] = pick(equity, ("percent", "amount"))
-    if streak := summary.get("position_streak"):
-        visible["position_streak"] = pick(streak, ("count", "worst"))
+    for key, fields in (("equity_dd", ("percent", "amount")), ("balance_dd", ("percent",)),
+                        ("position_streak", ("count", "amount", "worst")), ("batch_streak", ("worst",)),
+                        ("after_open", ("deposit", "withdrawal"))):
+        if group := summary.get(key):
+            visible[key] = pick(group, fields)
+    for key, categories, fields in (("averages", ("day", "week", "month"), ("lots", "profit")),
+                                    ("origins", ("manual", "expert", "unknown"), ("count", "profit"))):
+        if group := summary.get(key):
+            visible[key] = {category: pick(group[category], fields) for category in categories if category in group}
+    if "spreads" in summary:
+        visible["spreads"] = [pick(quote, ("symbol", "points", "bid", "ask", "time", "recorded"))
+                              for quote in summary["spreads"]]
     if batch := (summary.get("all_batches") or {}).get("batch"):
         visible["all_batches"] = {"batch": pick(batch, ("value",))}
-    return {"account": public_account, "summary": visible, "periods": [
+    account = {**public_account, **pick(report.get("account") or {}, ("leverage",))}
+    return {"account": account, "summary": visible, "periods": [
         pick(row, PERIOD_FIELDS) for row in report.get("periods", [])
     ], "profit_curve": report.get("profit_curve", [])}
 

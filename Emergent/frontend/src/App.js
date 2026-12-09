@@ -1,5 +1,5 @@
 import "@/App.css";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { LanguageProvider } from "@/context/LanguageContext";
 import { ObserverSessionProvider } from "@/context/ObserverSession";
 import Home from "@/pages/Home";
@@ -19,10 +19,10 @@ import AdminLayout from "@/admin/AdminLayout";
 import Login from "@/admin/Login";
 import Dashboard from "@/admin/Dashboard";
 import SubmissionsManager from "@/admin/SubmissionsManager";
-import EAManager from "@/admin/EAManager";
 import IndicatorManager from "@/admin/IndicatorManager";
 import TutorialManager from "@/admin/TutorialManager";
 import ArticleManager from "@/admin/ArticleManager";
+import { ObserverAdminList, ObserverAdminDetail, ObserverProbeAdmin } from "@/admin/ObserverManager";
 
 import { Toaster } from "@/components/ui/sonner";
 import CustomCursor from "@/components/CustomCursor";
@@ -43,10 +43,13 @@ function App() {
             <Route path="/admin" element={<AdminLayout />}>
               <Route index element={<Dashboard />} />
               <Route path="submissions" element={<SubmissionsManager />} />
-              <Route path="eas" element={<EAManager />} />
+              <Route path="eas" element={<Navigate to="/admin/observer" replace />} />
               <Route path="indicators" element={<IndicatorManager />} />
               <Route path="tutorials" element={<TutorialManager />} />
               <Route path="articles" element={<ArticleManager />} />
+              <Route path="observer" element={<ObserverAdminList />} />
+              <Route path="observer/:account" element={<ObserverAdminDetail />} />
+              <Route path="observer/probes" element={<ObserverProbeAdmin />} />
             </Route>
 
             {/* Sci-Fi (default) */}

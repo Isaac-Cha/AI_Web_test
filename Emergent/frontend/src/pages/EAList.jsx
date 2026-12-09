@@ -1,17 +1,13 @@
-import React, { useEffect, useMemo, useState } from "react";
-import axios from "axios";
+import React, { useState } from "react";
 import { Link } from "react-router-dom";
-import { motion } from "framer-motion";
 import {
-  ArrowRight, Search,
+  Search,
 } from "lucide-react";
 import { useLang } from "@/context/LanguageContext";
 import VersionSwitcher, { useVariant, useHref } from "@/components/VersionSwitcher";
 import { Input } from "@/components/ui/input";
-import ListedStrategies from "@/components/ListedStrategies";
 import ObserverStrategies from "@/components/ObserverStrategies";
 import SiteAccountActions from "@/components/SiteAccountActions";
-import { API } from "@/lib/api";
 
 const sf = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', Arial, sans-serif";
 
@@ -44,7 +40,6 @@ function ListNav({ variant, homeHref }) {
 }
 
 const PLATFORMS = ["All", "MT4", "MT5"];
-const RISKS = ["All", "低 Low", "中 Mid", "高 High"];
 
 function Chip({ active, onClick, label, testid, isApple }) {
   const base = "px-3.5 py-1.5 rounded-full text-xs font-mono tracking-widest uppercase border transition-all";
@@ -81,28 +76,8 @@ export default function EAList() {
   const variant = useVariant();
   const href = useHref();
   const isApple = variant === "apple";
-  const [eas, setEas] = useState([]);
   const [q, setQ] = useState("");
   const [platform, setPlatform] = useState("All");
-  const [risk, setRisk] = useState("All");
-
-  useEffect(() => {
-    axios.get(`${API}/eas`).then((r) => setEas(r.data)).catch(() => {});
-    window.scrollTo(0, 0);
-  }, []);
-
-  const featured = eas[0];
-
-  const filtered = useMemo(() => {
-    return eas.filter((ea) => {
-      const name = (lang === "zh" ? ea.name_zh : ea.name_en) || "";
-      const matchesQ = !q.trim() || name.toLowerCase().includes(q.trim().toLowerCase())
-        || ea.symbol.toLowerCase().includes(q.trim().toLowerCase());
-      const matchesPlatform = platform === "All" || ea.platform.includes(platform);
-      const matchesRisk = risk === "All" || ea.risk_level.includes(risk.split(" ")[0]);
-      return matchesQ && matchesPlatform && matchesRisk;
-    });
-  }, [eas, q, platform, risk, lang]);
 
   return (
     <div
@@ -112,56 +87,9 @@ export default function EAList() {
     >
       <ListNav variant={variant} homeHref={href("/")} />
 
-      {/* Banner */}
-      {featured && (
-        <section className="relative pt-16">
-          <div className="relative h-[420px] md:h-[500px] w-full overflow-hidden">
-            <img src={featured.cover} alt={featured.name_en} className={`absolute inset-0 w-full h-full object-cover ${isApple ? "opacity-90" : "opacity-45"}`} />
-            <div className={`absolute inset-0 ${
-              isApple
-                ? "bg-gradient-to-b from-white/20 via-white/50 to-[#FBFBFD]"
-                : "bg-gradient-to-b from-obsidian-900/30 via-obsidian-900/60 to-obsidian-900"
-            }`} />
-            {!isApple && <div className="absolute inset-0 grid-lines opacity-20" />}
-            <div className="relative z-10 max-w-7xl mx-auto px-6 md:px-10 h-full flex flex-col justify-end pb-12">
-              <motion.div initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6 }}>
-                <div className="flex items-center gap-2 mb-3">
-                  <span className={
-                    isApple
-                      ? "px-2.5 py-1 rounded-full border border-[#0071E3]/30 bg-[#0071E3]/10 text-[10px] font-mono tracking-widest text-[#0071E3] uppercase"
-                      : "px-2.5 py-1 rounded-full border border-gold/40 bg-gold/10 text-[10px] font-mono tracking-widest text-gold uppercase"
-                  }>
-                    {lang === "zh" ? "推荐 · FEATURED" : "FEATURED"}
-                  </span>
-                  <span className={isApple ? "font-mono text-[11px] tracking-[0.25em] uppercase text-black/60" : "section-label"}>{featured.symbol}</span>
-                </div>
-                <h1 className={`font-display font-black tracking-tighter leading-none ${isApple ? "text-black" : "text-gradient-gold"}`}
-                    style={{ fontSize: "clamp(40px, 6vw, 72px)" }}>
-                  {lang === "zh" ? t.ea.title : "All EA Strategies"}
-                </h1>
-                <p className={`mt-4 max-w-2xl leading-relaxed text-base md:text-lg ${isApple ? "text-black/70" : "text-gray-300"}`}>
-                  {lang === "zh"
-                    ? `本月推荐：${featured.name_zh}，月化 ${featured.profit_monthly},最大回撤 ${featured.max_drawdown}`
-                    : `This month's pick: ${featured.name_en} — ${featured.profit_monthly} monthly, ${featured.max_drawdown} max DD`}
-                </p>
-                <Link
-                  to={href(`/ea/${featured.id}`)}
-                  data-testid="ea-list-featured-cta"
-                  className={isApple
-                    ? "mt-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#0071E3] hover:bg-[#0A84FF] text-white font-semibold"
-                    : "mt-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-gold hover:bg-gold-300 text-black font-semibold"}
-                >
-                  {t.ea.cta} <ArrowRight size={14} />
-                </Link>
-              </motion.div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {!featured && <h1 className="mx-auto max-w-7xl px-6 pt-24 text-4xl font-bold md:px-10">
+      <h1 className={`mx-auto max-w-7xl px-6 pt-24 text-4xl font-bold md:px-10 ${isApple ? "text-black" : "text-gradient-gold"}`}>
         {lang === "zh" ? t.ea.title : "All EA Strategies"}
-      </h1>}
+      </h1>
 
       {/* Filter bar */}
       <section className="max-w-7xl mx-auto px-6 md:px-10 mt-10">
@@ -188,25 +116,10 @@ export default function EAList() {
               <Chip key={p} isApple={isApple} testid={`ea-filter-platform-${p}`} active={platform === p} onClick={() => setPlatform(p)} label={p} />
             ))}
           </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className={`font-mono text-[10px] tracking-widest uppercase mr-1 ${isApple ? "text-black/50" : "text-gray-500"}`}>{t.ea.filterRisk}</span>
-            {RISKS.map((r) => (
-              <Chip key={r} isApple={isApple} testid={`ea-filter-risk-${r}`} active={risk === r} onClick={() => setRisk(r)} label={r} />
-            ))}
-          </div>
         </div>
       </section>
 
-      {/* List */}
-      {eas.length > 0 && <section className="max-w-7xl mx-auto px-6 md:px-10 py-10">
-        {filtered.length === 0 ? (
-          <div className={`text-center py-24 font-mono ${isApple ? "text-black/50" : "text-gray-500"}`}>
-            {lang === "zh" ? "未找到匹配的策略" : "No strategies match your filters"}
-          </div>
-        ) : (
-          <ListedStrategies entries={filtered} isApple={isApple} testPrefix="ea-list-item-" />
-        )}
-      </section>}
+      {/* 统一从观摩账号生成策略卡 */}
       <ObserverStrategies isApple={isApple} query={q} platform={platform} className="mx-auto mt-10 max-w-7xl px-6 pb-24 md:px-10" />
     </div>
   );

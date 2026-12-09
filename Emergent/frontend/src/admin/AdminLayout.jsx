@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Outlet, useNavigate, Link, useLocation } from "react-router-dom";
-import { MessageSquare, LayoutDashboard, Settings2, BarChart2, BookOpen, FileText, LogOut } from "lucide-react";
+import { MessageSquare, LayoutDashboard, BarChart2, BookOpen, FileText, ListChecks, LogOut } from "lucide-react";
 import { toast } from "sonner";
 import api from "./api";
 
@@ -36,11 +36,14 @@ export default function AdminLayout() {
   const navItems = [
     { path: "/admin", icon: <LayoutDashboard size={20} />, label: "总览 (Overview)" },
     { path: "/admin/submissions", icon: <MessageSquare size={20} />, label: "留言与申请" },
-    { path: "/admin/eas", icon: <Settings2 size={20} />, label: "EA 管理" },
+    { path: "/admin/observer", icon: <ListChecks size={20} />, label: "观摩列表" },
     { path: "/admin/indicators", icon: <BarChart2 size={20} />, label: "指标管理" },
     { path: "/admin/tutorials", icon: <BookOpen size={20} />, label: "教程管理" },
     { path: "/admin/articles", icon: <FileText size={20} />, label: "文章与研究" },
   ];
+
+  const currentPage = navItems.find((item) => item.path === location.pathname ||
+    (item.path !== "/admin" && location.pathname.startsWith(item.path + "/")));
 
   if (checkingAuth) {
     return (
@@ -59,7 +62,7 @@ export default function AdminLayout() {
         </div>
         <div className="flex-1 py-6 px-4 space-y-2 overflow-y-auto">
           {navItems.map((item) => {
-            const isActive = location.pathname === item.path;
+            const isActive = currentPage?.path === item.path;
             return (
               <Link
                 key={item.path}
@@ -91,7 +94,7 @@ export default function AdminLayout() {
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         <header className="h-16 bg-neutral-900 border-b border-neutral-800 flex items-center px-8 shadow-sm">
           <h2 className="text-xl font-semibold text-white">
-            {navItems.find((i) => i.path === location.pathname)?.label || "管理控制台"}
+            {currentPage?.label || "管理控制台"}
           </h2>
         </header>
         <main className="flex-1 overflow-y-auto p-8 bg-neutral-900">

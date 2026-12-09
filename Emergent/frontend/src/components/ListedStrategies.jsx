@@ -2,11 +2,14 @@ import StrategyCarousel from "@/components/StrategyCarousel";
 import { useLang } from "@/context/LanguageContext";
 import { useHref } from "@/components/VersionSwitcher";
 
+// 已从 EA 策略模块下架的条目（金龙13号原先是独立上架的 EA）
+export const HIDDEN_EA_IDS = ["ea-golden-dragon-13"];
+
 export default function ListedStrategies({ entries, isApple = false, testPrefix = "ea-card-" }) {
   const { lang, t } = useLang();
   const href = useHref();
   const zh = lang === "zh";
-  const cards = entries.map((ea) => ({
+  const cards = entries.filter((ea) => !HIDDEN_EA_IDS.includes(ea.id)).map((ea) => ({
     id: ea.id,
     label: (zh ? ea.name_zh : ea.name_en) || ea.name_zh || ea.name_en,
     meta: [ea.symbol, ea.platform].filter(Boolean).join(" · "),

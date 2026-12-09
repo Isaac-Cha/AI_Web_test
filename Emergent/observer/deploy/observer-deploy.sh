@@ -2,7 +2,7 @@
 # 观摩网站后端部署脚本（在生产 VPS 上执行）。
 # 用法：bash observer-deploy.sh <git-ref>
 # 说明：脚本只做三件事——更新代码、拉起 observer-api、接通主站 /api/observer/ 代理。
-#       不写入任何密钥，OBSERVER_SITE_DATA 目录内的数据与已存在的环境变量均保留。
+#       保留已存在的环境变量和用户数据。随站提供的旧版公开快照按内容校验升级。
 
 set -euo pipefail
 
@@ -12,6 +12,7 @@ OBS_SRC="$APP_DIR/Emergent/observer"
 SNAPSHOT="$OBS_SRC/deploy/public-catalog.json"
 DATA_DIR=/opt/emergent/observer-data
 CATALOG="$DATA_DIR/public-catalog.json"
+INITIAL_CATALOG_SHA=c9c68afc581ecd3adfad6acece742ab924159010bc25317d609d73d95caf6885
 VENV_DIR=/opt/emergent/observer-venv
 ENV_FILE=/opt/emergent/observer-api.env
 UNIT=/etc/systemd/system/observer-api.service
@@ -110,7 +111,16 @@ step "4. 准备持久数据目录与公开快照"
 mkdir -p "$DATA_DIR"
 chmod 700 "$DATA_DIR"
 if [ -f "$CATALOG" ]; then
-  echo "保留已有公开快照：$CATALOG"
+  LIVE_CATALOG_SHA=$(sha256sum "$CATALOG" | cut -d' ' -f1)
+  if [ "$LIVE_CATALOG_SHA" = "$INITIAL_CATALOG_SHA" ] && [ -f "$SNAPSHOT" ] && ! cmp -s "$CATALOG" "$SNAPSHOT"; then
+    install -m 600 "$CATALOG" "$BACKUP_DIR/observer-catalog-$STAMP.json"
+    CATALOG_TEMP=$(mktemp "$DATA_DIR/.public-catalog.XXXXXX")
+    install -m 600 "$SNAPSHOT" "$CATALOG_TEMP"
+    mv -f -- "$CATALOG_TEMP" "$CATALOG"
+    echo "已备份并升级随站提供的公开快照：$CATALOG"
+  else
+    echo "保留已有公开快照：$CATALOG"
+  fi
 else
   [ -f "$SNAPSHOT" ] || fail "仓库里没有公开快照：$SNAPSHOT"
   install -m 600 "$SNAPSHOT" "$CATALOG"

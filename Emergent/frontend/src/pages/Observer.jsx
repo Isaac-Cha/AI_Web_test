@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { LineChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
@@ -8,6 +8,7 @@ const periods = { day: "日", week: "周", month: "月", quarter: "季", year: "
 const stateLabels = { queued: "等待计算", running: "正在处理", done: "已完成", failed: "处理失败" };
 const kinds = { deposit: "入金", withdrawal: "出金", adjustment: "余额调整", credit: "信用金", bonus: "赠金", rebate: "返佣", unknown: "未归类" };
 const fmt = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+const quoteFmt = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 10, useGrouping: false });
 const value = (n) => Number.isFinite(n) ? fmt.format(n) : "—";
 const pct = (n) => Number.isFinite(n) ? value(n * 100) + "%" : "—";
 const numberClass = (n) => n > 0 ? "text-red-400" : n < 0 ? "text-emerald-400" : "";
@@ -106,7 +107,90 @@ function Setup({ pairing, createPairing }) {
   </section>;
 }
 
-function Performance({ data, period, setPeriod, assessment }) {
+const lossAmount = (n) => Number.isFinite(n) ? -Math.abs(n) : null;
+const quoteValue = (n) => Number.isFinite(n) ? quoteFmt.format(n) : "—";
+const duration = (n) => !Number.isFinite(n) ? "—" : n < 60 ? `${value(n)} 秒` :
+  `${Math.floor(n / 3600)} 小时 ${Math.floor(n % 3600 / 60)} 分`;
+
+function StatisticsValue({ n, format = value }) {
+  return <span className={numberClass(n)}>{format(n === 0 ? 0 : n)}</span>;
+}
+
+function TradingStatistics({ data }) {
+  const s = data.summary;
+  const account = data.account || {};
+  const averages = [s.averages?.day, s.averages?.week, s.averages?.month];
+  const groups = [
+    ["账号与资金", [
+      ["币种", account.currency || "—"],
+      ["杠杆", Number.isFinite(account.leverage) && account.leverage > 0 ? `1:${value(account.leverage)}` : "—"],
+      ["账号类型", account.account_type || "未核实"], ["已结算统计日", s.trade_days],
+      ["初始资金", s.initial, value, s.initial_source || "需要已识别入金或终端余额"],
+      ["首笔可见入金", s.first_deposit], ["最新余额", s.balance], ["最新终端净值", s.equity],
+      ["累计已实现盈利率", s.booked_return, pct, s.booked_return_method || "需要有效资金基数"],
+      ["总入金／次数", [s.deposit, s.deposit_count]], ["总出金／次数", [lossAmount(s.withdrawal), s.withdrawal_count]],
+      ["首单后入金", s.after_open?.deposit], ["首单后出金", lossAmount(s.after_open?.withdrawal)],
+      ["用途未识别流水／净额", [s.unresolved, s.unresolved_amount]], ["余额对账差额", s.reconciliation],
+    ]],
+    ["盈亏与风险", [
+      ["已实现净盈亏", s.profit], ["盈利合计", s.gain], ["亏损合计", lossAmount(s.loss)],
+      ["利润因子", s.factor], ["平均盈亏比", s.payoff], ["胜率", s.win_rate, pct],
+      ["每手平均净损益", s.per_lot], ["单笔最大盈利", s.trade_gain], ["单笔最大亏损", s.trade_loss],
+      ["平均盈利", s.mean_gain], ["平均亏损", s.mean_loss],
+      ["完整持仓最长连亏", s.position_streak?.count], ["最长连亏段金额", lossAmount(s.position_streak?.amount)],
+      ["完整持仓最大连亏额", lossAmount(s.position_streak?.worst)], ["批次最大连亏额", lossAmount(s.batch_streak?.worst)],
+      ["历史最大浮亏", lossAmount(s.all_batches?.batch?.value), value, "需要持仓期间的报价与估值参数"],
+      ["采样最低净值", s.min_equity], ["采样最大浮盈", s.max_floating],
+      ["最高占用保证金", s.max_margin], ["最大使用仓位", s.max_used, pct],
+      ["最低预付款比例", s.min_margin, pct, s.margin_level_source || "需要预付款比例或保证金快照"],
+      ["期末余额回撤率", s.balance_dd?.percent, pct], ["持仓浮盈亏快照", s.current_float],
+      ["净值采样回撤率", s.equity_dd?.percent, pct, s.equity_dd?.source || "需要有效的净值快照和资金流水"],
+      ["净值采样回撤金额", lossAmount(s.equity_dd?.amount)],
+    ]],
+    ["交易与手数", [
+      ["平仓交易条数", s.count], ["完整持仓数", s.complete_positions],
+      ["盈利／亏损条数", [s.wins, s.losses]], ["交易频率（条／交易日）", s.frequency],
+      ["多／空条数", [s.buy, s.sell]], ["交易品种数", s.symbols], ["总手数", s.lots],
+      ["最小／最大手数", [s.lot_min, s.lot_max]], ["平均成交手数", s.mean_lot],
+      ["平均持有时长", s.duration, duration],
+      ["小于 3 分钟订单占比", s.under_three_minutes_rate, pct, Number.isFinite(s.timed_closed_count) &&
+        `小于 3 分钟的平仓单／有效平仓单 ${value(s.under_three_minutes_count)}／${value(s.timed_closed_count)}`],
+      ["日／周／月均手数", averages.map((item) => item?.lots)], ["日／周／月均净损益", averages.map((item) => item?.profit)],
+      ["手动交易／损益", [s.origins?.manual?.count, s.origins?.manual?.profit]],
+      ["EA 交易／损益", [s.origins?.expert?.count, s.origins?.expert?.profit]],
+      ["交易来源未核实", s.origins?.unknown?.count], ["独立扣费", s.separate_fees],
+    ]],
+  ];
+  return <div className="mt-4 space-y-5">
+    {groups.map(([title, metrics]) => <section key={title}>
+      <h4 className="mb-2 font-semibold">{title}</h4>
+      <dl className="grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+        {metrics.map(([label, metric, format, hint]) => {
+          const values = Array.isArray(metric) ? metric : [metric];
+          const missing = values.every((item) => item == null || item === "—");
+          return <div key={label} className="rounded-md bg-white/5 p-3" title={hint || (missing ? "当前统计没有可用数据" : undefined)}>
+            <dt className="text-slate-400">{label}</dt>
+            <dd className="mt-1 font-mono">{values.map((entry, index) => <Fragment key={index}>
+              {index > 0 && " / "}{typeof entry === "string" ? entry : <StatisticsValue n={entry} format={format} />}
+            </Fragment>)}</dd>
+          </div>;
+        })}
+      </dl>
+    </section>)}
+    <section>
+      <h4 className="mb-2 font-semibold">最新点差</h4>
+      {s.spreads?.length ? <Table columns={["品种", "点差（点）", "Bid", "Ask", "记录时间"]}>
+        {s.spreads.map((quote) => <tr key={quote.symbol}>
+          <td>{quote.symbol}</td><td><StatisticsValue n={quote.points} format={quoteValue} /></td>
+          <td>{quoteValue(quote.bid)}</td><td>{quoteValue(quote.ask)}</td>
+          <td>{quote.time || quote.recorded || "—"}{quote.time ? "（服务器时间）" : quote.recorded ? "（手动录入）" : ""}</td>
+        </tr>)}
+      </Table> : <p className="text-sm text-slate-400" title="缺少终端点差快照或手工点差记录">—</p>}
+    </section>
+  </div>;
+}
+
+export function Performance({ data, period, setPeriod, assessment }) {
   const [pageSize, setPageSize] = useState(20);
   const [page, setPage] = useState(1);
   const rows = data.periods || [];
@@ -170,14 +254,7 @@ function Performance({ data, period, setPeriod, assessment }) {
     </section>
     <details className={panel}>
       <summary className="cursor-pointer">交易统计 · 已平仓 {value(s.count)} 笔{data.active_count != null && " · 持仓 " + value(data.active_count) + " 笔"}</summary>
-      <dl className="mt-4 grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
-        {[["累计手数", s.lots], ["最小手数", s.lot_min], ["最大手数", s.lot_max], ["平均手数", s.mean_lot],
-          ["利润因子", s.factor], ["盈亏比", s.payoff], ["平均持仓秒数", s.duration], ["交易天数", s.trade_days],
-          ["最大单笔盈利", s.trade_gain], ["最大单笔亏损", s.trade_loss], ["最大连续亏损笔数", s.position_streak?.count],
-          ["最大连续亏损金额", s.position_streak?.worst], ["余额对账差额", s.reconciliation]].map(([label, n]) => <div key={label}>
-          <dt className="text-slate-400">{label}</dt><dd className="mt-1 font-mono">{value(n)}</dd>
-        </div>)}
-      </dl>
+      <TradingStatistics data={data} />
       {data.active?.length ? <Table columns={["品种", "方向", "手数", "开仓时间", "开仓价", "当前浮动盈亏"]}>
         {data.active.map((row) => <tr key={row.ticket}><td>{row.symbol}</td><td>{row.side === "buy" ? "多" : "空"}</td>
           <td>{value(row.lots)}</td><td>{row.opened}</td><td>{value(row.entry)}</td>
@@ -201,12 +278,18 @@ const accountRates = [
   ["annual_return", "年均收益率"], ["total_return", "总盈利率"],
 ];
 const accountSort = [["", "账号名称"], ["trade_days", "已交易天数"], ...accountRates, ["score", "评分"]];
-const defaultAccountFilters = { search: "", style: "", type: "", strategy: "", loss: "", drawdown: "", sort: "", direction: "desc" };
+const defaultAccountFilters = { search: "", kind: "", publication: "", style: "", type: "", strategy: "", loss: "", drawdown: "", sort: "", direction: "desc" };
 const strategyTypes = ["马丁", "网格", "对冲", "震荡", "趋势／顺势", "突破", "短线", "波段", "未核实"];
 
-function Accounts({ entries, isPublic, open }) {
+function accountPublication(account) {
+  if (account.management?.archived) return "已归档";
+  if (!account.owner_published) return "用户未公开";
+  return account.management?.visible ? "公开展示" : "已下架";
+}
+
+export function Accounts({ entries, isPublic, open, admin = false }) {
   const [filters, setFilters] = useState(defaultAccountFilters);
-  const title = isPublic ? "公开观摩账号" : "我的观摩账号";
+  const title = admin ? "全部观摩账号" : isPublic ? "公开观摩账号" : "我的观摩账号";
   const field = (key) => ({
     value: filters[key],
     onChange: (event) => setFilters((current) => ({ ...current, [key]: event.target.value })),
@@ -215,8 +298,10 @@ function Accounts({ entries, isPublic, open }) {
   const accounts = entries.filter((account) => {
     const tags = account.strategy_types || [];
     const stats = account.statistics || {};
-    return [account.label, account.login, account.platform, account.server, ...tags]
+    return [account.label, account.login, account.platform, account.server, account.uploader?.nickname, ...tags]
       .some((item) => String(item || "").toLowerCase().includes(search)) &&
+      (!filters.kind || account.kind === filters.kind) &&
+      (!filters.publication || accountPublication(account) === filters.publication) &&
       (!filters.style || (account.style || "未核实") === filters.style) &&
       (!filters.type || (account.account_type || "未核实") === filters.type) &&
       (!filters.strategy || (filters.strategy === "未核实" ? tags.length === 0 : tags.includes(filters.strategy))) &&
@@ -234,9 +319,18 @@ function Accounts({ entries, isPublic, open }) {
   return <section className={panel + " space-y-3"}>
     <div className="flex flex-wrap items-end justify-between gap-3">
       <h2 className="text-lg font-semibold">{title} <span className="text-sm font-normal text-slate-400">{accounts.length} / {entries.length} 个账号</span></h2>
-      <label className="text-sm">查找账号<input type="search" className={control + " ml-2"} placeholder="名称、账号、平台或服务器" {...field("search")} /></label>
+      <label className="text-sm">查找账号<input type="search" className={control + " ml-2"} placeholder={admin ? "名称、账号或上传者" : "名称、账号、平台或服务器"} {...field("search")} /></label>
     </div>
     <div className="flex flex-wrap items-end gap-3 text-sm">
+      {admin && <>
+        <label>账号来源<select className={control + " mt-1 block w-full"} {...field("kind")}>
+          <option value="">全部</option><option value="curated">我的策略</option><option value="customer">用户上传</option>
+        </select></label>
+        <label>公开状态<select className={control + " mt-1 block w-full"} {...field("publication")}>
+          <option value="">全部</option>
+          {["公开展示", "用户未公开", "已下架", "已归档"].map((status) => <option key={status}>{status}</option>)}
+        </select></label>
+      </>}
       {[
         ["交易方式", "style", ["手工", "EA", "混合", "未核实"]],
         ["账号类型", "type", ["模拟", "实盘", "未核实"]],
@@ -257,7 +351,8 @@ function Accounts({ entries, isPublic, open }) {
       <button type="button" className={control} onClick={() => setFilters(defaultAccountFilters)}>清除筛选</button>
     </div>
     {accounts.length ? <Table columns={["交易账号", "交易方式／策略", "收益曲线", "余额", "已实现净损益", "已交易天数",
-      ...accountRates.map(([, label]) => label), "最大浮亏", "最大净值回撤率", "评分", ...(!isPublic ? ["状态"] : [])]}>
+      ...accountRates.map(([, label]) => label), "最大浮亏", "最大净值回撤率", "评分",
+      ...(admin ? ["来源／上传者", "公开状态", "操作"] : !isPublic ? ["状态"] : [])]}>
       {accounts.map((a) => {
         const stats = a.statistics || {};
         return <tr key={a.id} onClick={() => open(a.id)} className="cursor-pointer hover:bg-slate-700/30">
@@ -276,14 +371,18 @@ function Accounts({ entries, isPublic, open }) {
           <td className={numberClass(-stats.max_loss)}>{value(stats.max_loss)}{stats.max_loss != null && " " + a.currency}</td>
           <td className={numberClass(-stats.max_drawdown)}>{pct(stats.max_drawdown)}</td>
           <td>{value(a.score)}</td>
-          {!isPublic && <td>{stateLabels[a.state] || "等待数据"}</td>}
+          {admin ? <>
+            <td>{a.kind === "curated" ? "我的策略" : a.uploader?.nickname || "观摩用户"}</td>
+            <td>{accountPublication(a)}</td>
+            <td><button type="button" className={control} onClick={(event) => { event.stopPropagation(); open(a.id); }}>管理</button></td>
+          </> : !isPublic && <td>{stateLabels[a.state] || "等待数据"}</td>}
         </tr>;
       })}
-    </Table> : <p className="text-sm text-slate-300">{entries.length ? "没有符合筛选条件的账号。" : isPublic ? "暂无公开分析。" : "绑定探针后会自动添加账号。"}</p>}
+    </Table> : <p className="text-sm text-slate-300">{entries.length ? "没有符合筛选条件的账号。" : admin ? "暂无观摩账号。" : isPublic ? "暂无公开分析。" : "绑定探针后会自动添加账号。"}</p>}
   </section>;
 }
 
-function Uploader({ uploader, isPublic }) {
+export function Uploader({ uploader, isPublic }) {
   if (!uploader) return null;
   const contacts = Object.entries(uploader.contacts || {}).filter(([key]) => contactLabels[key]);
   return <section className={panel + " space-y-2"}>
@@ -296,7 +395,7 @@ function Uploader({ uploader, isPublic }) {
   </section>;
 }
 
-function Assessment({ result }) {
+export function Assessment({ result }) {
   return result && <div className="space-y-3">
     <p aria-label="策略评分" className="text-5xl font-bold tabular-nums text-cyan-200">{result.score ?? "证据不足"}</p>
     {result.scores && <p>盈利 {value(result.scores.profitability)}／45 · 风险 {value(result.scores.tail_risk)}／35 · 执行 {value(result.scores.execution)}／20</p>}
@@ -311,7 +410,8 @@ function Publication({ visibility, contacts, ready, saving, onChange }) {
   const isPublic = Boolean(visibility?.public);
   return <section className={panel + " space-y-3"}>
     <h3 className="font-semibold">策略公开设置</h3>
-    <p className="text-sm text-slate-300">{isPublic ? "当前已公开统计和评估快照。" : "当前仅本人可见。"}</p>
+    <p className="text-sm text-slate-300">{isPublic && visibility.moderated ? "公开资料已保存，目前处于后台下架状态。"
+      : isPublic ? "当前已公开统计和评估快照。" : "当前仅本人可见。"}</p>
     <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
       event.preventDefault();
       onChange(true, label, contactFields);
@@ -332,7 +432,7 @@ function Publication({ visibility, contacts, ready, saving, onChange }) {
         </div>
       </fieldset>}
     </form>
-    {isPublic && visibility.id && <Link className="text-sm text-cyan-200 underline" to={"/observer?account=" + visibility.id}>查看公开页面</Link>}
+    {isPublic && visibility.id && !visibility.moderated && <Link className="text-sm text-cyan-200 underline" to={"/observer?account=" + visibility.id}>查看公开页面</Link>}
   </section>;
 }
 
