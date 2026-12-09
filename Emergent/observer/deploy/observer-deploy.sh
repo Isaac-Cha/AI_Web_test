@@ -215,6 +215,8 @@ else
   fi
   unset ADMIN_VALUE
 fi
+printf '环境文件权限：'
+stat -c '%a %U:%G %n' "$ENV_FILE" 2>/dev/null || true
 
 step "7. 写入 systemd 服务"
 cat > "$UNIT" <<UNITEOF
