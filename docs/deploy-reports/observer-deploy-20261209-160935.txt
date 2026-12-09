@@ -1,0 +1,20 @@
+
+===== 1. 服务器环境体检 =====
+CentOS Stream release 8
+4.18.0-553.6.1.el8.x86_64
+nginx version: nginx/1.26.3
+python3.11 -> python 3.11.7 | sqlite 3.26.0
+has RETURNING: False | near "returning": syntax error | module: /usr/lib64/python3.11/sqlite3/__init__.py
+python3 -> python 3.6.8 | sqlite 3.26.0
+has RETURNING: False | near "returning": syntax error | module: /usr/lib64/python3.6/sqlite3/__init__.py
+git repo: cef87dd
+
+===== 2. 选择 Python 解释器 =====
+python3.11 的 SQLite 不支持 RETURNING，稍后补 shim
+python3 版本低于 3.10，跳过
+没有原生可用的解释器，改用 python3.11 + pysqlite3 shim
+
+===== 3. 更新代码到 origin/observer-web-module =====
+tar: Emergent/observer: Cannot stat: No such file or directory
+tar: Exiting with failure status due to previous errors
+remote deploy exited with 2
