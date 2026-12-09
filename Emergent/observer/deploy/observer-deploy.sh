@@ -91,10 +91,14 @@ fi
 step "3. 更新代码到 origin/$REF"
 mkdir -p "$BACKUP_DIR"
 STAMP=$(date +%Y%m%d-%H%M%S)
-tar czf "$BACKUP_DIR/observer-code-$STAMP.tar.gz" -C "$APP_DIR" \
-  --exclude='__pycache__' Emergent/observer
-ls -lh "$BACKUP_DIR/observer-code-$STAMP.tar.gz"
-ls -1t "$BACKUP_DIR"/observer-code-*.tar.gz | tail -n +11 | xargs -r rm -f
+if [ -d "$OBS_SRC" ]; then
+  tar czf "$BACKUP_DIR/observer-code-$STAMP.tar.gz" -C "$APP_DIR" \
+    --exclude='__pycache__' Emergent/observer
+  ls -lh "$BACKUP_DIR/observer-code-$STAMP.tar.gz"
+  ls -1t "$BACKUP_DIR"/observer-code-*.tar.gz | tail -n +11 | xargs -r rm -f
+else
+  echo "首次部署：$OBS_SRC 还不存在，跳过备份"
+fi
 
 cd "$APP_DIR"
 git fetch --all --prune
