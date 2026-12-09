@@ -1,0 +1,32 @@
+name: Check observer VPS
+on:
+  push:
+    branches: [observer-vps-check]
+    paths: ['.github/workflows/observer-vps-check.yml']
+permissions:
+  contents: read
+jobs:
+  connection:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify deployment access and server layout
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          port: ${{ secrets.VPS_PORT }}
+          script_stop: true
+          script: |
+            set -eu
+            id -u
+            for py in python3.13 python3.12 python3.11 python3.10 python3; do
+              if command -v "$py" >/dev/null; then "$py" --version; fi
+            done
+            command -v openssl
+            test -r /www/server/panel/vhost/nginx/cg-fintech.com.conf && echo 'Found website configuration'
+            test -x /www/server/nginx/sbin/nginx && echo 'Found nginx controller'
+            test -d /www/wwwroot/cg-fintech.com && echo 'Found frontend directory'
+            systemctl is-active emergent-api || :
+            systemctl is-active observer-site || :
+            test -r /var/lib/observer-site/public-catalog.json && echo 'Found existing observer catalog' || :
