@@ -1,0 +1,87 @@
+name: Deploy observer site API to VPS (SSH)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - observer-web-module
+    paths:
+      - 'Emergent/observer/**'
+      - '.github/workflows/deploy-observer-vps.yml'
+
+concurrency:
+  group: deploy-observer-vps
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+      VPS_PORT: ${{ secrets.VPS_PORT }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate secrets
+        run: |
+          set -e
+          for name in VPS_HOST VPS_USER VPS_PASSWORD VPS_PORT; do
+            if [ -z "${!name}" ]; then
+              echo "Missing required secret: $name"
+              exit 1
+            fi
+          done
+
+      - name: Deploy observer API over SSH
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
+          LOG="$RUNNER_TEMP/observer-deploy.log"
+          set +e
+          sshpass -p "$VPS_PASSWORD" ssh \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+            -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
+            "bash -s -- '${{ github.ref_name }}'" \
+            < Emergent/observer/deploy/observer-deploy.sh > "$LOG" 2>&1
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
+            echo "remote deploy exited with $STATUS" >> "$LOG"
+          fi
+          echo "----- deploy log (tail) -----"
+          tail -n 80 "$LOG" || true
+          echo "----- /deploy log -----"
+          exit "$STATUS"
+
+      - name: Publish deploy log to observer-deploy-report
+        if: always()
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/observer-deploy.log"
+          [ -f "$LOG" ] || printf 'no log produced\n' > "$LOG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch origin observer-deploy-report 2>/dev/null &&
+             git rev-parse --verify --quiet origin/observer-deploy-report >/dev/null; then
+            git checkout -B observer-deploy-report origin/observer-deploy-report
+          else
+            git checkout -B observer-deploy-report
+          fi
+          mkdir -p docs/deploy-reports
+          cp "$LOG" "docs/deploy-reports/observer-deploy-$(date -u +%Y%m%d-%H%M%S).txt"
+          git add docs/deploy-reports
+          git commit -m "chore: observer deploy log"
+          git push origin observer-deploy-report
