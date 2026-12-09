@@ -14,6 +14,7 @@ const numberClass = (n) => n > 0 ? "text-red-400" : n < 0 ? "text-emerald-400" :
 const panel = "rounded-lg border border-white/10 bg-slate-900/90 p-4 md:p-6";
 const control = "rounded-md border border-slate-600 bg-slate-900 px-3 py-2 text-sm";
 const action = "rounded-md bg-cyan-300 px-4 py-2 font-semibold text-slate-950 disabled:opacity-50";
+const contactLabels = { email: "邮箱", wechat: "微信", qq: "QQ", phone: "手机号" };
 
 function Table({ columns, children }) {
   return <div className="overflow-x-auto">
@@ -25,15 +26,40 @@ function Table({ columns, children }) {
 }
 
 function ProbeDownloads() {
+  const [versions, setVersions] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [versionMessage, setVersionMessage] = useState("");
+  useEffect(() => {
+    let live = true;
+    api("/probe/versions").then((result) => { if (live) setVersions(result); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  async function checkVersion() {
+    setChecking(true);
+    setVersionMessage("");
+    try {
+      setVersions(await api("/probe/versions"));
+      setVersionMessage("已刷新当前下载版本");
+    } catch (error) { setVersionMessage(error.message); }
+    finally { setChecking(false); }
+  }
   return <section className={panel + " space-y-3"}>
-    <h2 className="text-lg font-semibold">探针下载</h2>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-lg font-semibold">探针下载</h2>
+      <button type="button" className={control} disabled={checking} onClick={checkVersion}>
+        {checking ? "正在检查…" : "检查探针更新"}
+      </button>
+    </div>
     <p className="text-sm text-slate-300">在终端点击「文件 → 打开数据文件夹」，将探针放入对应的 MQL/Experts 目录，再挂载到图表。</p>
     <div className="grid gap-3 sm:grid-cols-2">
       {[["MT4", "mt4", "MQL4/Experts", "EX4"], ["MT5", "mt5", "MQL5/Experts", "EX5"]].map(([name, route, directory, type]) =>
         <a className={control + " flex flex-col gap-1 hover:border-cyan-300"} key={name} href={base + "/probe/" + route}>
-          <strong>下载 {name} 探针（{type}）</strong><span className="text-slate-300">安装目录 <code>{directory}</code></span>
+          <strong>下载 {name} 探针（{type}）{versions?.[route]?.available && " · v" + versions[route].version}</strong>
+          <span className="text-slate-300">安装目录 <code>{directory}</code></span>
         </a>)}
     </div>
+    <p className="text-sm text-slate-300">更新时先从图表移除旧探针，覆盖 Experts 目录中的探针文件，再刷新导航器并重新挂载。</p>
+    {versionMessage && <p role="status" className="text-sm text-slate-300">{versionMessage}</p>}
   </section>;
 }
 
@@ -170,24 +196,103 @@ function Performance({ data, period, setPeriod, assessment }) {
   </div>;
 }
 
+const accountRates = [
+  ["day_return", "日均收益率"], ["week_return", "周均收益率"], ["month_return", "月均收益率"],
+  ["annual_return", "年均收益率"], ["total_return", "总盈利率"],
+];
+const accountSort = [["", "账号名称"], ["trade_days", "已交易天数"], ...accountRates, ["score", "评分"]];
+const defaultAccountFilters = { search: "", style: "", type: "", strategy: "", loss: "", drawdown: "", sort: "", direction: "desc" };
+const strategyTypes = ["马丁", "网格", "对冲", "震荡", "趋势／顺势", "突破", "短线", "波段", "未核实"];
+
 function Accounts({ entries, isPublic, open }) {
+  const [filters, setFilters] = useState(defaultAccountFilters);
   const title = isPublic ? "公开观摩账号" : "我的观摩账号";
-  return <section className={panel}>
-    <h2 className="text-lg font-semibold mb-3">{title} <span className="text-sm font-normal text-slate-400">{entries.length} 个</span></h2>
-    {entries.length ? <Table columns={["账号", "累计净盈亏", "日均", "周均", "月均", "年均", "总收益率", "收益曲线", "评分", ...(!isPublic ? ["状态"] : [])]}>
-      {entries.map((a) => <tr key={a.id} onClick={() => open(a.id)} className="cursor-pointer hover:bg-slate-700/30">
-        <td><button type="button" className="text-left text-cyan-200 hover:underline" onClick={(e) => { e.stopPropagation(); open(a.id); }}>
-          {isPublic ? a.label : (a.label !== a.login ? a.label + " · " + a.login : a.login)}
-        </button><div className="text-xs text-slate-400">{[a.platform, a.server, a.account_type].filter(Boolean).join(" · ")}</div></td>
-        <td className={numberClass(a.statistics?.net_profit)}>{value(a.statistics?.net_profit)} {a.currency}</td>
-        {["day_return", "week_return", "month_return", "annual_return", "total_return"].map((k) =>
-          <td key={k} className={numberClass(a.statistics?.[k])}>{pct(a.statistics?.[k])}</td>)}
-        <td>{a.profit_curve_thumbnail && <img width="112" height="36" alt="收益曲线" loading="lazy"
-          src={"data:image/png;base64," + a.profit_curve_thumbnail} />}</td>
-        <td>{value(a.score)}</td>
-        {!isPublic && <td>{stateLabels[a.state] || "等待数据"}</td>}
-      </tr>)}
-    </Table> : <p className="text-sm text-slate-300">{isPublic ? "暂无公开分析。" : "绑定探针后会自动添加账号。"}</p>}
+  const field = (key) => ({
+    value: filters[key],
+    onChange: (event) => setFilters((current) => ({ ...current, [key]: event.target.value })),
+  });
+  const search = filters.search.trim().toLowerCase();
+  const accounts = entries.filter((account) => {
+    const tags = account.strategy_types || [];
+    const stats = account.statistics || {};
+    return [account.label, account.login, account.platform, account.server, ...tags]
+      .some((item) => String(item || "").toLowerCase().includes(search)) &&
+      (!filters.style || (account.style || "未核实") === filters.style) &&
+      (!filters.type || (account.account_type || "未核实") === filters.type) &&
+      (!filters.strategy || (filters.strategy === "未核实" ? tags.length === 0 : tags.includes(filters.strategy))) &&
+      (filters.loss === "" || (stats.max_loss != null && stats.max_loss <= Number(filters.loss))) &&
+      (filters.drawdown === "" || (stats.max_drawdown != null && stats.max_drawdown * 100 <= Number(filters.drawdown)));
+  }).sort((left, right) => {
+    const byName = left.label.localeCompare(right.label, "zh-CN");
+    if (!filters.sort) return byName;
+    const a = filters.sort === "score" ? left.score : left.statistics?.[filters.sort];
+    const b = filters.sort === "score" ? right.score : right.statistics?.[filters.sort];
+    if (a == null || b == null) return a == null && b == null ? byName : a == null ? 1 : -1;
+    return (filters.direction === "asc" ? a - b : b - a) || byName;
+  });
+
+  return <section className={panel + " space-y-3"}>
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      <h2 className="text-lg font-semibold">{title} <span className="text-sm font-normal text-slate-400">{accounts.length} / {entries.length} 个账号</span></h2>
+      <label className="text-sm">查找账号<input type="search" className={control + " ml-2"} placeholder="名称、账号、平台或服务器" {...field("search")} /></label>
+    </div>
+    <div className="flex flex-wrap items-end gap-3 text-sm">
+      {[
+        ["交易方式", "style", ["手工", "EA", "混合", "未核实"]],
+        ["账号类型", "type", ["模拟", "实盘", "未核实"]],
+        ["策略类型", "strategy", strategyTypes],
+      ].map(([label, key, options]) => <label key={key}>{label}
+        <select className={control + " mt-1 block w-full"} {...field(key)}>
+          <option value="">全部</option>{options.map((option) => <option key={option}>{option}</option>)}
+        </select>
+      </label>)}
+      <label>最大浮亏上限<input type="number" min="0" step="any" className={control + " mt-1 block w-28"} placeholder="账户币种" {...field("loss")} /></label>
+      <label>最大净值回撤上限<input type="number" min="0" step="any" className={control + " mt-1 block w-32"} placeholder="%" {...field("drawdown")} /></label>
+      <label>排序指标<select className={control + " mt-1 block w-full"} {...field("sort")}>
+        {accountSort.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select></label>
+      <label>排序方向<select className={control + " mt-1 block w-full"} {...field("direction")}>
+        <option value="desc">由高到低</option><option value="asc">由低到高</option>
+      </select></label>
+      <button type="button" className={control} onClick={() => setFilters(defaultAccountFilters)}>清除筛选</button>
+    </div>
+    {accounts.length ? <Table columns={["交易账号", "交易方式／策略", "收益曲线", "余额", "已实现净损益", "已交易天数",
+      ...accountRates.map(([, label]) => label), "最大浮亏", "最大净值回撤率", "评分", ...(!isPublic ? ["状态"] : [])]}>
+      {accounts.map((a) => {
+        const stats = a.statistics || {};
+        return <tr key={a.id} onClick={() => open(a.id)} className="cursor-pointer hover:bg-slate-700/30">
+          <td><button type="button" className="text-left text-cyan-200 hover:underline" onClick={(event) => {
+            event.stopPropagation(); open(a.id);
+          }}>{a.label}</button><div className="text-xs text-slate-400">
+            {[!isPublic && a.login, a.platform, a.server, a.account_type].filter(Boolean).join(" · ")}
+          </div></td>
+          <td>{a.style || "未核实"}{Boolean(a.strategy_types?.length) && <div className="text-xs text-slate-400">{a.strategy_types.join(" · ")}</div>}</td>
+          <td>{a.profit_curve_thumbnail ? <img width="112" height="36" alt="累计已实现收益曲线" loading="lazy"
+            src={"data:image/png;base64," + a.profit_curve_thumbnail} /> : "—"}</td>
+          <td title={stats.balance_source}>{value(stats.balance)}{stats.balance != null && " " + a.currency}</td>
+          <td className={numberClass(stats.net_profit)}>{value(stats.net_profit)}{stats.net_profit != null && " " + a.currency}</td>
+          <td>{value(stats.trade_days)}</td>
+          {accountRates.map(([key]) => <td key={key} className={numberClass(stats[key])}>{pct(stats[key])}</td>)}
+          <td className={numberClass(-stats.max_loss)}>{value(stats.max_loss)}{stats.max_loss != null && " " + a.currency}</td>
+          <td className={numberClass(-stats.max_drawdown)}>{pct(stats.max_drawdown)}</td>
+          <td>{value(a.score)}</td>
+          {!isPublic && <td>{stateLabels[a.state] || "等待数据"}</td>}
+        </tr>;
+      })}
+    </Table> : <p className="text-sm text-slate-300">{entries.length ? "没有符合筛选条件的账号。" : isPublic ? "暂无公开分析。" : "绑定探针后会自动添加账号。"}</p>}
+  </section>;
+}
+
+function Uploader({ uploader, isPublic }) {
+  if (!uploader) return null;
+  const contacts = Object.entries(uploader.contacts || {}).filter(([key]) => contactLabels[key]);
+  return <section className={panel + " space-y-2"}>
+    <h2 className="text-lg font-semibold">上传者信息</h2>
+    <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+      <div><dt className="text-slate-400">昵称</dt><dd>{uploader.nickname}</dd></div>
+      {contacts.map(([key, value]) => <div key={key} className="break-all"><dt className="text-slate-400">{contactLabels[key]}</dt><dd>{value}</dd></div>)}
+      {!contacts.length && <div><dt className="text-slate-400">联系方式</dt><dd>{isPublic ? "未公开" : "未填写"}</dd></div>}
+    </dl>
   </section>;
 }
 
@@ -200,20 +305,32 @@ function Assessment({ result }) {
   </div>;
 }
 
-function Publication({ visibility, ready, saving, onChange }) {
+function Publication({ visibility, contacts, ready, saving, onChange }) {
   const [label, setLabel] = useState(visibility?.label || "");
+  const [contactFields, setContactFields] = useState(visibility?.contact_fields || []);
   const isPublic = Boolean(visibility?.public);
   return <section className={panel + " space-y-3"}>
     <h3 className="font-semibold">策略公开设置</h3>
     <p className="text-sm text-slate-300">{isPublic ? "当前已公开统计和评估快照。" : "当前仅本人可见。"}</p>
     <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
       event.preventDefault();
-      onChange(true, label);
+      onChange(true, label, contactFields);
     }}>
       <label className="text-sm">公开名称<input className={control + " mt-1 block w-56 max-w-full"}
         maxLength={60} value={label} onChange={(event) => setLabel(event.target.value)} placeholder="例如：黄金趋势策略" /></label>
       <button className={action} disabled={!ready || saving}>{isPublic ? "更新公开版本" : "公开策略"}</button>
-      {isPublic && <button type="button" className={control} disabled={saving} onClick={() => onChange(false, "")}>设为私有</button>}
+      {isPublic && <button type="button" className={control} disabled={saving} onClick={() => onChange(false, "", [])}>设为私有</button>}
+      {Object.keys(contacts || {}).length > 0 && <fieldset className="w-full space-y-2 text-sm">
+        <legend className="text-slate-300">公开详情可见的联系方式</legend>
+        <div className="flex flex-wrap gap-4">
+          {Object.entries(contacts).filter(([key]) => contactLabels[key]).map(([key, value]) =>
+            <label className="flex items-center gap-2" key={key}>
+              <input type="checkbox" checked={contactFields.includes(key)}
+                onChange={(event) => setContactFields(event.target.checked ? [...contactFields, key] : contactFields.filter((field) => field !== key))} />
+              {contactLabels[key]} {value}
+            </label>)}
+        </div>
+      </fieldset>}
     </form>
     {isPublic && visibility.id && <Link className="text-sm text-cyan-200 underline" to={"/observer?account=" + visibility.id}>查看公开页面</Link>}
   </section>;
@@ -236,6 +353,7 @@ export default function Observer() {
   const [busy, setBusy] = useState(false);
   const [savingVisibility, setSavingVisibility] = useState(false);
   const [error, setError] = useState("");
+
 
   const owner = user?.id;
   const isPublic = Boolean(publicId);
@@ -307,11 +425,11 @@ export default function Observer() {
     finally { setBusy(false); }
   }
 
-  async function setVisibility(publicly, label) {
+  async function setVisibility(publicly, label, contactFields) {
     setError("");
     setSavingVisibility(true);
     try {
-      const visibility = await api("/accounts/" + account + "/visibility", "PUT", { public: publicly, label });
+      const visibility = await api("/accounts/" + account + "/visibility", "PUT", { public: publicly, label, contact_fields: contactFields });
       setDetail((prev) => prev?.report?.account?.id === account ? { ...prev, visibility } : prev);
       setPublicAccounts(await api("/public/accounts"));
     } catch (err) { setError(err.message); }
@@ -361,6 +479,7 @@ export default function Observer() {
           {s && <strong>{[isPublic ? s.account.label : s.account.login, s.account.server, s.account.currency].filter(Boolean).join(" · ")}</strong>}
           <span role="status" className="text-sm text-slate-300">{isPublic && s ? "公开分析 · 只读" : stateLabels[calcState] || "读取统计中"}</span>
         </div>
+        <Uploader uploader={detail?.uploader} isPublic={isPublic} />
         {s && <Performance key={account} data={s} period={period} setPeriod={setPeriod} assessment={<section className={panel + " space-y-3"}>
           <div className="flex flex-wrap justify-between gap-2">
             <h2 className="text-lg font-semibold">策略评估</h2>
@@ -373,7 +492,7 @@ export default function Observer() {
           </p>}
           <Assessment result={isPublic ? detail?.review : review?.result} />
         </section>} />}
-        {!isPublic && s && <Publication key={account} visibility={detail?.visibility} ready={calcState === "done"}
+        {!isPublic && s && <Publication key={account} visibility={detail?.visibility} contacts={detail?.uploader?.contacts} ready={calcState === "done"}
           saving={savingVisibility} onChange={setVisibility} />}
       </>}
     </div>
