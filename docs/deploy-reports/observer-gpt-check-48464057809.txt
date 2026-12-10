@@ -1,0 +1,7 @@
+observer_key_present=True
+observer_model=doubao-seed-2-0-lite-260428
+provider_http=200
+provider_status=completed
+provider_response_error=unreported
+provider_incomplete_reason=unreported
+observer_review=invalid_references
