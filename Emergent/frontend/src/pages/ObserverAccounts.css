@@ -1,0 +1,77 @@
+.observer-account-list {
+  container: observer-accounts / inline-size;
+  min-width: 0;
+}
+
+.observer-account-table {
+  table-layout: fixed;
+}
+
+.observer-account-table th,
+.observer-account-table td {
+  padding: 0.625rem 0.5rem;
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+
+.observer-account-table th:nth-child(1) { width: 14%; }
+.observer-account-table th:nth-child(2) { width: 9%; }
+.observer-account-table th:nth-child(3) { width: 9%; }
+
+.observer-account-table tbody tr:nth-child(even) {
+  background: rgb(255 255 255 / 0.04);
+}
+
+.observer-account-table td img {
+  max-width: 100%;
+  height: auto;
+}
+
+.observer-account-field { display: none; }
+
+@container observer-accounts (max-width: 69rem) {
+  .observer-account-table,
+  .observer-account-table tbody {
+    display: block;
+  }
+
+  .observer-account-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .observer-account-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem 1rem;
+    padding: 1rem 0.875rem;
+    border: 1px solid rgb(255 255 255 / 0.13);
+    border-radius: 0.5rem;
+  }
+
+  .observer-account-table tbody tr + tr { margin-top: 0.75rem; }
+
+  .observer-account-table td { padding: 0; }
+
+  .observer-account-table td:first-child {
+    grid-column: 1 / -1;
+    padding-bottom: 0.625rem;
+    border-bottom: 1px solid rgb(255 255 255 / 0.09);
+  }
+
+  .observer-account-field {
+    display: block;
+    margin-bottom: 0.125rem;
+    color: #94a3b8;
+    font-size: 0.75rem;
+  }
+}
+
+@container observer-accounts (min-width: 34rem) and (max-width: 69rem) {
+  .observer-account-table tbody tr {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

@@ -4,6 +4,7 @@ import { LineChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "rec
 
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { OBSERVER_API as base, observerRequest as api, ObserverUserControls, useObserverSession } from "@/context/ObserverSession";
+import "./ObserverAccounts.css";
 const periods = { day: "日", week: "周", month: "月", quarter: "季", year: "年" };
 const stateLabels = { queued: "等待计算", running: "正在处理", done: "已完成", failed: "处理失败" };
 const kinds = { deposit: "入金", withdrawal: "出金", adjustment: "余额调整", credit: "信用金", bonus: "赠金", rebate: "返佣", unknown: "未归类" };
@@ -17,11 +18,13 @@ const control = "rounded-md border border-slate-600 bg-slate-900 px-3 py-2 text-
 const action = "rounded-md bg-cyan-300 px-4 py-2 font-semibold text-slate-950 disabled:opacity-50";
 const contactLabels = { email: "邮箱", wechat: "微信", qq: "QQ", phone: "手机号" };
 
-function Table({ columns, children }) {
-  return <div className="overflow-x-auto">
-    <table className="w-full text-left text-sm whitespace-nowrap">
-      <thead className="text-slate-300"><tr>{columns.map((col) => <th key={col} className="px-2 py-2">{col}</th>)}</tr></thead>
-      <tbody className="[&_td]:px-2 [&_td]:py-2 [&_tr:nth-child(even)]:bg-white/5">{children}</tbody>
+function Table({ columns, children, accountList = false }) {
+  return <div className={accountList ? "observer-account-list" : "overflow-x-auto"}>
+    <table role="table" className={"w-full text-left text-sm " + (accountList ? "observer-account-table" : "whitespace-nowrap")}>
+      <thead role="rowgroup" className="text-slate-300"><tr role="row">
+        {columns.map((col) => <th scope="col" key={col} className="px-2 py-2">{col}</th>)}
+      </tr></thead>
+      <tbody role="rowgroup" className={accountList ? "" : "[&_td]:px-2 [&_td]:py-2 [&_tr:nth-child(even)]:bg-white/5"}>{children}</tbody>
     </table>
   </div>;
 }
@@ -320,11 +323,17 @@ export function Accounts({ entries, isPublic, open, admin = false }) {
     if (a == null || b == null) return a == null && b == null ? byName : a == null ? 1 : -1;
     return (filters.direction === "asc" ? a - b : b - a) || byName;
   });
+  const columns = ["交易账号", "交易方式／策略", "收益曲线", "余额", "已实现净损益", "已交易天数",
+    ...accountRates.map(([, label]) => label), "最大浮亏", "最大净值回撤率", "评分",
+    ...(admin ? ["来源／上传者", "公开状态", "操作"] : !isPublic ? ["状态"] : [])];
 
   return <section className={panel + " space-y-3"}>
     <div className="flex flex-wrap items-end justify-between gap-3">
       <h2 className="text-lg font-semibold">{title} <span className="text-sm font-normal text-slate-400">{accounts.length} / {entries.length} 个账号</span></h2>
-      <label className="text-sm">查找账号<input type="search" className={control + " ml-2"} placeholder={admin ? "名称、账号或上传者" : "名称、账号、平台或服务器"} {...field("search")} /></label>
+      <label className="flex min-w-0 max-w-full items-center gap-2 text-sm">
+        <span className="shrink-0">查找账号</span>
+        <input type="search" className={control + " min-w-0"} placeholder={admin ? "名称、账号或上传者" : "名称、账号、平台或服务器"} {...field("search")} />
+      </label>
     </div>
     <div className="flex flex-wrap items-end gap-3 text-sm">
       {admin && <>
@@ -355,32 +364,41 @@ export function Accounts({ entries, isPublic, open, admin = false }) {
       </select></label>
       <button type="button" className={control} onClick={() => setFilters(defaultAccountFilters)}>清除筛选</button>
     </div>
-    {accounts.length ? <Table columns={["交易账号", "交易方式／策略", "收益曲线", "余额", "已实现净损益", "已交易天数",
-      ...accountRates.map(([, label]) => label), "最大浮亏", "最大净值回撤率", "评分",
-      ...(admin ? ["来源／上传者", "公开状态", "操作"] : !isPublic ? ["状态"] : [])]}>
+    {accounts.length ? <Table columns={columns} accountList>
       {accounts.map((a) => {
         const stats = a.statistics || {};
-        return <tr key={a.id} onClick={() => open(a.id)} className="cursor-pointer hover:bg-slate-700/30">
-          <td><button type="button" className="text-left text-cyan-200 hover:underline" onClick={(event) => {
-            event.stopPropagation(); open(a.id);
-          }}>{a.label}</button><div className="text-xs text-slate-400">
-            {[!isPublic && a.login, a.platform, a.server, a.account_type].filter(Boolean).join(" · ")}
-          </div></td>
-          <td>{a.style || "未核实"}{Boolean(a.strategy_types?.length) && <div className="text-xs text-slate-400">{a.strategy_types.join(" · ")}</div>}</td>
-          <td>{a.profit_curve_thumbnail ? <img width="112" height="36" alt="累计已实现收益曲线" loading="lazy"
-            src={"data:image/png;base64," + a.profit_curve_thumbnail} /> : "—"}</td>
-          <td title={stats.balance_source}>{value(stats.balance)}{stats.balance != null && " " + a.currency}</td>
-          <td className={numberClass(stats.net_profit)}>{value(stats.net_profit)}{stats.net_profit != null && " " + a.currency}</td>
-          <td>{value(stats.trade_days)}</td>
-          {accountRates.map(([key]) => <td key={key} className={numberClass(stats[key])}>{pct(stats[key])}</td>)}
-          <td className={numberClass(-stats.max_loss)}>{value(stats.max_loss)}{stats.max_loss != null && " " + a.currency}</td>
-          <td className={numberClass(-stats.max_drawdown)}>{pct(stats.max_drawdown)}</td>
-          <td>{value(a.score)}</td>
-          {admin ? <>
-            <td>{a.kind === "curated" ? "我的策略" : a.uploader?.nickname || "观摩用户"}</td>
-            <td>{accountPublication(a)}</td>
-            <td><button type="button" className={control} onClick={(event) => { event.stopPropagation(); open(a.id); }}>管理</button></td>
-          </> : !isPublic && <td>{stateLabels[a.state] || "等待数据"}</td>}
+        const selectAccount = (event) => {
+          event.stopPropagation();
+          open(a.id);
+        };
+        const cells = [
+          { content: <>
+            <button type="button" className="text-left text-cyan-200 hover:underline" onClick={selectAccount}>{a.label}</button>
+            <div className="text-xs text-slate-400">{[!isPublic && a.login, a.platform, a.server, a.account_type].filter(Boolean).join(" · ")}</div>
+          </> },
+          { content: <>{a.style || "未核实"}{Boolean(a.strategy_types?.length) &&
+            <div className="text-xs text-slate-400">{a.strategy_types.join(" · ")}</div>}</> },
+          { content: a.profit_curve_thumbnail ? <img width="112" height="36" alt="累计已实现收益曲线" loading="lazy"
+            src={"data:image/png;base64," + a.profit_curve_thumbnail} /> : "—" },
+          { content: value(stats.balance) + (stats.balance != null ? " " + a.currency : ""), title: stats.balance_source },
+          { content: value(stats.net_profit) + (stats.net_profit != null ? " " + a.currency : ""), color: numberClass(stats.net_profit) },
+          { content: value(stats.trade_days) },
+          ...accountRates.map(([key]) => ({ content: pct(stats[key]), color: numberClass(stats[key]) })),
+          { content: value(stats.max_loss) + (stats.max_loss != null ? " " + a.currency : ""), color: numberClass(-stats.max_loss) },
+          { content: pct(stats.max_drawdown), color: numberClass(-stats.max_drawdown) },
+          { content: value(a.score) },
+          ...(admin ? [
+            { content: a.kind === "curated" ? "我的策略" : a.uploader?.nickname || "观摩用户" },
+            { content: accountPublication(a) },
+            { content: <button type="button" className={control} onClick={selectAccount}>管理</button> },
+          ] : !isPublic ? [{ content: stateLabels[a.state] || "等待数据" }] : []),
+        ];
+        return <tr role="row" key={a.id} onClick={() => open(a.id)} className="cursor-pointer hover:bg-slate-700/30">
+          {cells.map(({ content, color, title: tooltip }, index) =>
+            <td role="cell" key={columns[index]} className={color} title={tooltip}>
+              {index > 0 && <span className="observer-account-field" aria-hidden="true">{columns[index]}</span>}
+              {content}
+            </td>)}
         </tr>;
       })}
     </Table> : <p className="text-sm text-slate-300">{entries.length ? "没有符合筛选条件的账号。" : admin ? "暂无观摩账号。" : isPublic ? "暂无公开分析。" : "绑定探针后会自动添加账号。"}</p>}
@@ -567,15 +585,16 @@ export default function Observer() {
 
   const s = detail?.report?.account?.id === account ? detail.report : null;
   const calcState = detail?.calculation?.state;
+  const pageWidth = account ? "max-w-7xl" : "max-w-[96rem]";
   const evalBusy = review?.state === "queued" || review?.state === "running";
   return <main className="min-h-screen bg-slate-950 text-slate-100 pb-24">
     <header className="sticky top-0 z-30 border-b border-white/10 bg-slate-950/95">
-      <div className="mx-auto max-w-7xl flex justify-between items-center gap-3 px-4 md:px-8 py-3">
+      <div className={pageWidth + " mx-auto flex justify-between items-center gap-3 px-4 md:px-8 py-3"}>
         <Link to="/" className="text-sm text-cyan-200">返回无限量化</Link>
         <ObserverUserControls />
       </div>
     </header>
-    <div className="mx-auto max-w-7xl px-4 md:px-8 pt-6 space-y-5">
+    <div className={pageWidth + " mx-auto px-4 md:px-8 pt-6 space-y-5"}>
       <div className="flex flex-wrap justify-between items-center gap-3">
         <h1 className="text-3xl font-semibold tracking-tight">观摩账号分析</h1>
         <button type="button" className={action} onClick={addAccount}>添加观摩账号</button>
