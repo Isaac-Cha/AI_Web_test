@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from public_history import CASH_COMMENT_FORMAT, FIELDS
 from profit_curve import profit_curve_thumbnail
-from site_evaluation import ARK_RESPONSES, EvaluationProviderError, OPENAI_RESPONSES, SEED_MODEL, evaluate, settings
+from site_evaluation import ARK_RESPONSES, EvaluationProviderError, OPENAI_RESPONSES, SEED_MODEL, evaluate, evidence, settings
 from site_server import PREFIX, create_app
 
 
@@ -70,7 +70,7 @@ class SiteChecks(unittest.TestCase):
         self.fail(f"Timed out waiting for {endpoint}")
 
     def test_seed_evaluation_uses_its_own_endpoint_and_credential(self):
-        model_result = dict(scores={"profitability": 30, "tail_risk": None, "execution": 14}, thesis="观察结果",
+        model_result = dict(scores={"profitability": 30, "tail_risk": 21, "execution": 14}, thesis="观察结果",
                             strengths="优势", weaknesses="限制", conclusion="结论", coverage="报价缺失", references=["count"])
         answer = {"status": "completed", "output": [{"content": [{"type": "output_text", "text": json.dumps(model_result)}]}]}
         with patch.dict(os.environ, {"OPENAI_API_KEY": "openai-test", "OBSERVER_OPENAI_MODEL": "gpt-test"}, clear=True):
@@ -89,7 +89,8 @@ class SiteChecks(unittest.TestCase):
                 self.assertTrue(body["text"]["format"]["strict"])
                 references = body["text"]["format"]["schema"]["properties"]["references"]
                 self.assertEqual(references["items"], {"type": "string", "enum": ["count", "profit"]})
-                self.assertIsNone(review["score"])
+                self.assertEqual(review["score"], 65)
+                self.assertTrue(review["coverage"].startswith("最大浮亏缺失。"))
                 model_result["references"] = ["profit.amount"]
                 answer["output"][0]["content"][0]["text"] = json.dumps(model_result)
                 send.return_value = BytesIO(json.dumps(answer).encode())
@@ -100,6 +101,24 @@ class SiteChecks(unittest.TestCase):
             with patch("site_evaluation.urlopen", side_effect=error):
                 with self.assertRaisesRegex(EvaluationProviderError, r"^HTTP 403 ModelNotOpen$"):
                     evaluate({"count": 1}, *settings())
+
+    def test_realized_risk_evidence_excludes_funding_and_does_not_need_quotes(self):
+        report = {
+            "summary": {"count": 5, "initial": 1000, "position_streak": {"count": 2, "amount": 80, "worst": 80}},
+            "profit_curve": [("start", 0), ("day1", 100), ("day2", 50), ("day3", 20)],
+            "periods": [
+                {"date": "day1", "profit": 100, "deposit": 4000},
+                {"date": "day2", "profit": -50, "withdrawal": 5000},
+                {"date": "day3", "profit": -30},
+            ],
+        }
+        data = evidence(report)
+        self.assertEqual(data["realized_drawdown"]["amount"], 80)
+        self.assertAlmostEqual(data["realized_drawdown"]["percent"], 80 / 1100)
+        self.assertEqual(data["max_daily_realized_loss"], {"date": "day2", "amount": 50})
+        self.assertEqual(data["position_streak"]["count"], 2)
+        self.assertEqual(data["quote_coverage"]["priced_days"], 0)
+        self.assertNotIn("largest_observed_floating_loss", data)
 
     def test_probe_release_and_uploader_contact_visibility(self):
         latest = self.client.get(PREFIX + "/probe/versions").json()

@@ -6,8 +6,10 @@ import re
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from reports import balance_drawdown
 
-RUBRIC = "v2"
+
+RUBRIC = "v3"
 OPENAI_RESPONSES = "https://api.openai.com/v1/responses"
 ARK_RESPONSES = "https://ark.cn-beijing.volces.com/api/v3/responses"
 SEED_MODEL = "doubao-seed-2-0-lite-260428"
@@ -33,7 +35,18 @@ def evidence(report):
             key=lambda row: row["profit"],
         )
         days = values["daily_profit_extremes"]
+        worst_day = days[0]
+        values["max_daily_realized_loss"] = dict(
+            amount=max(0, -worst_day["profit"]), date=worst_day["date"] if worst_day["profit"] < 0 else None
+        )
         values["daily_profit_extremes"] = days[:3] + days[max(3, len(days) - 3):]
+    if curve := report.get("profit_curve"):
+        initial = summary.get("initial")
+        basis = initial if initial is not None and initial > 0 else 0
+        drawdown = balance_drawdown((stamp, pnl + basis) for stamp, pnl in curve)
+        values["realized_drawdown"] = dict(amount=drawdown["amount"], times=drawdown["amount_times"])
+        if basis and drawdown["percent"] is not None:
+            values["realized_drawdown"]["percent"] = drawdown["percent"]
     if report.get("position_profile"):
         values["position_profile"] = report["position_profile"]
     rules = report.get("evidence") or {}
@@ -42,9 +55,10 @@ def evidence(report):
         values["adverse_add_examples"] = [
             {key: row[key] for key in ("symbol", "price_change", "multiple")} for row in examples[:8]
         ]
-    risk = report.get("risk") or {}
-    risks = [row for row in risk.get("days", []) if row.get("batch")]
-    values["quote_coverage"] = dict(priced_days=len(risks), report_days=len(risk.get("days", [])))
+    risk_days = (report.get("risk") or {}).get("days", [])
+    risks = [row for row in risk_days if row.get("batch")]
+    covered = sum(row.get("quote_coverage") is True or row.get("status") == "已由日价上界核实" for row in risks)
+    values["quote_coverage"] = dict(priced_days=len(risks), covered_days=covered, report_days=len(risk_days))
     if risks:
         values["largest_observed_floating_loss"] = max(row["batch"]["value"] for row in risks)
     return values
@@ -54,7 +68,7 @@ def schema(evidence_keys):
     string = {"type": "string"}
     references = {"type": "array", "items": {"type": "string", "enum": sorted(evidence_keys)}}
     scores = {"type": "object", "properties": {
-        key: {"anyOf": [{"type": "integer"}, {"type": "null"}]} for key in LIMITS
+        key: {"type": "integer"} for key in LIMITS
     }, "required": list(LIMITS), "additionalProperties": False}
     properties = dict(scores=scores, thesis=string, strengths=string, weaknesses=string,
                       conclusion=string, coverage=string, references=references)
@@ -62,17 +76,23 @@ def schema(evidence_keys):
 
 
 def validate(result, data):
+    scores = result["scores"]
+    if scores.keys() != LIMITS.keys():
+        raise ValueError("模型评分分项不完整")
     for key, maximum in LIMITS.items():
-        value = result["scores"][key]
-        if value is not None and (type(value) is not int or not 0 <= value <= maximum):
+        value = scores[key]
+        if type(value) is not int or not 0 <= value <= maximum:
             raise ValueError("模型评分超出分项范围")
     if not result["references"] or any(key not in data for key in result["references"]):
         raise ValueError("模型评估引用了未知证据")
     for name in ("thesis", "strengths", "weaknesses", "conclusion", "coverage"):
         if not isinstance(result[name], str) or not 0 < len(result[name].strip()) <= 3000:
             raise ValueError("模型评估内容不完整")
-    scores = list(result["scores"].values())
-    result["score"] = sum(scores) if all(score is not None for score in scores) else None
+    result["score"] = sum(scores.values())
+    if "largest_observed_floating_loss" not in data:
+        result["coverage"] = "最大浮亏缺失。风险分依据已实现交易数据。\n" + result["coverage"]
+    elif data["quote_coverage"]["covered_days"] < data["quote_coverage"]["report_days"]:
+        result["coverage"] = "最大浮亏仅代表已有报价覆盖范围，完整历史最大浮亏未核实。\n" + result["coverage"]
     return result
 
 
@@ -92,9 +112,12 @@ def evaluate(data, api_key, model, endpoint=OPENAI_RESPONSES):
     prompt = (
         "用中文评价一份历史观摩账号报告。references 至少填写一个实际使用的输入 JSON 一级字段名。"
         "逐字使用原字段名，不填写中文名称、字段值、子字段或路径。"
-        "盈利表现满分45、尾部风险35、规则与执行20。"
-        "数据覆盖独立说明，不占分，不扣分。关键证据不足时对应评分返回null。"
-        "区分观察到的行为和对策略逻辑的推断，覆盖不足时勿推断真实最大浮亏。"
+        "必须给出三个整数分项，盈利表现0至45、尾部风险0至35、规则与执行0至20。"
+        "尾部风险依据 realized_drawdown（日终累计已实现收益从高点的最大回落，排除出入金）、"
+        "max_daily_realized_loss（最差平仓日净亏损金额）、position_streak 和 batch_streak（完整仓位和批次连亏）。"
+        "缺少历史浮亏时仍使用可用的已实现交易证据给风险分。有浮亏估值时结合其覆盖范围补充判断。"
+        "数据覆盖单列，不占分，不因缺报价扣分。禁止把平仓数据或部分报价估值写成完整历史最大浮亏。"
+        "区分观察到的行为和对策略逻辑的推断。"
         "给出策略原理、优缺点、执行条件和结论，勿补造数值。"
     )
     payload = dict(model=model, instructions=prompt, input=json.dumps(data, ensure_ascii=False),

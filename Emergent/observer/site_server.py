@@ -240,7 +240,7 @@ class BackgroundJobs:
             db.execute("UPDATE site_evaluations SET state='running' WHERE account=? AND signature=?", values)
         try:
             configuration = settings()
-            if not all(configuration) or row["signature"].rsplit(":", 1)[-1] != configuration[1]:
+            if not all(configuration) or row["signature"].rsplit(":", 2)[1:] != [RUBRIC, configuration[1]]:
                 raise ValueError("评估配置已更新，请重新生成")
             result = evaluate(json.loads(row["inputs"]), *configuration)
         except EvaluationProviderError as error:
