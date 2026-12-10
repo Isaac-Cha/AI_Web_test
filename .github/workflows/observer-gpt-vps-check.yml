@@ -1,4 +1,4 @@
-name: Check observer OpenAI connection from production
+name: Check observer Seed evaluation response
 
 on:
   push:
@@ -31,10 +31,12 @@ jobs:
           set -euo pipefail
           observer_pid=$(systemctl show --property=MainPID --value observer-api)
           /opt/emergent/observer-venv/bin/python - "$observer_pid" <<'PY'
-          import json, re, sys
+          import json, os, re, sqlite3, sys
+          from contextlib import closing
+          from io import BytesIO
           from pathlib import Path
-          from urllib.error import HTTPError, URLError
-          from urllib.request import Request, urlopen
+          from urllib.error import URLError
+          from urllib.request import urlopen
 
           def public_code(value):
               return value if isinstance(value, str) and re.fullmatch('[a-z_]{1,80}', value) else 'unreported'
@@ -42,34 +44,67 @@ jobs:
           pid = int(sys.argv[1])
           assert pid > 1, 'observer-api is not running'
           entries = Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
-          config = dict(item.split(b'=', 1) for item in entries if b'=' in item)
-          key = config.get(b'OPENAI_API_KEY', b'').decode().strip()
-          model = config.get(b'OBSERVER_OPENAI_MODEL', b'').decode().strip()
-          print('observer_key_present=' + str(bool(key)))
-          print('observer_model=' + (model if re.fullmatch('[a-z0-9_.-]{1,80}', model) else 'unreported'))
-          if not key or not model:
+          config = dict(item.decode().split('=', 1) for item in entries if b'=' in item and item.startswith(b'OBSERVER_'))
+          os.environ.update(config)
+          checkout = Path('/opt/emergent/Emergent/Emergent/observer')
+          sys.path.insert(0, str(checkout))
+          import site_evaluation as evaluation
+
+          arguments = evaluation.settings()
+          print('observer_key_present=' + str(bool(arguments[0])))
+          print('observer_model=' + (arguments[1] if re.fullmatch('[a-z0-9_.-]{1,80}', arguments[1]) else 'unreported'))
+          if not all(arguments) or arguments[2] != evaluation.ARK_RESPONSES:
               raise SystemExit(0)
-          payload = json.dumps({'model':model, 'input':'Return OK.', 'max_output_tokens':32, 'store':False}).encode()
-          call = Request('https://api.openai.com/v1/responses', data=payload,
-                         headers={'Authorization':'Bearer ' + key,'Content-Type':'application/json'})
+
+          data_dir = Path(config['OBSERVER_SITE_DATA']).resolve()
+          def db(name):
+              return sqlite3.connect((data_dir / name).as_uri() + '?mode=ro', uri=True)
+          with closing(db('website.sqlite3')) as users:
+              owners = users.execute("SELECT id FROM users WHERE nickname=? ORDER BY id DESC", ('观摩流程验收',)).fetchall()
+          inputs = None
+          for (owner,) in owners:
+              if not (data_dir / f'owner-{owner}.sqlite3').is_file():
+                  continue
+              with closing(db(f'owner-{owner}.sqlite3')) as tenant:
+                  row = tenant.execute("""SELECT e.inputs FROM site_evaluations e JOIN accounts a ON a.id=e.account
+                                           WHERE a.login=? AND e.state='failed' AND e.signature LIKE ?
+                                           ORDER BY e.created DESC LIMIT 1""", ('968226', '%:' + arguments[1])).fetchone()
+              if row:
+                  inputs = json.loads(row[0])
+                  break
+          if not inputs:
+              print('observer_review=missing')
+              raise SystemExit(0)
+
+          def observe(request, timeout):
+              with urlopen(request, timeout=timeout) as response:
+                  raw = response.read()
+                  print('provider_http=' + str(response.status))
+              body = json.loads(raw)
+              print('provider_status=' + public_code(body.get('status')))
+              print('provider_response_error=' + public_code((body.get('error') or {}).get('code')))
+              print('provider_incomplete_reason=' + public_code((body.get('incomplete_details') or {}).get('reason')))
+              return BytesIO(raw)
+
+          evaluation.urlopen = observe
           try:
-              with urlopen(call, timeout=20) as result:
-                  parsed = json.load(result)
-                  print('provider_http=' + str(result.status))
-                  print('provider_status=' + public_code(parsed.get('status')))
-          except HTTPError as error:
-              print('provider_http=' + str(error.code))
-              try:
-                  with error:
-                      details = json.loads(error.read(8192)).get('error') or {}
-                  print('provider_error_code=' + public_code(details.get('code')))
-                  print('provider_error_type=' + public_code(details.get('type')))
-              except (ValueError, AttributeError):
-                  print('provider_error_code=unreported')
+              evaluation.evaluate(inputs, *arguments)
+              print('observer_review=validated')
+          except evaluation.EvaluationProviderError as error:
+              print('provider_http=' + str(error.status_code))
+              print('provider_error_code=' + public_code(error.provider_code))
+          except json.JSONDecodeError:
+              print('observer_review=malformed_json')
+          except ValueError as error:
+              reason = {'模型未完成评估':'unfinished','模型评估引用了未知证据':'invalid_references',
+                        '模型评分超出分项范围':'invalid_scores','模型评估内容不完整':'incomplete_text'}
+              print('observer_review=' + reason.get(str(error), 'other_value_error'))
           except URLError as error:
               print('provider_network_error=' + type(error.reason).__name__)
           except TimeoutError:
               print('provider_network_error=TimeoutError')
+          except (TypeError, KeyError, AttributeError) as error:
+              print('observer_review=' + type(error).__name__)
           PY
           REMOTE
       - name: Save status-only results
@@ -82,7 +117,7 @@ jobs:
           git checkout -B observer-deploy-report origin/observer-deploy-report
           mkdir -p docs/deploy-reports
           result="docs/deploy-reports/observer-gpt-check-${GITHUB_RUN_ID}.txt"
-          grep -E '^(observer_(key_present|model)|provider_[a-z_]+)=[a-zA-Z0-9_.-]+$' \
+          grep -E '^(observer_(key_present|model|review)|provider_[a-z_]+)=[a-zA-Z0-9_.-]+$' \
             "$RUNNER_TEMP/observer-gpt-check.txt" > "$result" || true
           if [ ! -s "$result" ]; then printf 'diagnostic_status=unavailable\n' > "$result"; fi
           cat "$result"
