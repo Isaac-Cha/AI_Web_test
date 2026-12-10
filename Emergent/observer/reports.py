@@ -3,6 +3,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from datetime import timedelta
 from functools import cached_property, lru_cache
+from hashlib import sha256
 from math import fsum
 
 from risk import RISK_VERSION, cached_analysis, complete_risk_day, make_batches, observed_account, reference_revisions
@@ -355,14 +356,41 @@ def report(db, account_id, period, *, scan=False, manual_scan=False, candidate_c
                         FROM saved_risks s LEFT JOIN data_revisions d ON d.account=s.account
                         WHERE s.account=? AND s.candidates=? AND s.seconds=?
                         AND (? OR s.track_live_revision=0 OR s.revision=d.revision)""",
-                       (account_id, candidate_count, seconds, paused)).fetchone()
+                       (account_id, candidate_count, seconds, paused or manual_scan)).fetchone()
     risk = risk_snapshot if risk_snapshot is not READ_SAVED_RISK else json.loads(saved["body"]) if saved else None
     previous = None
+    retained_days = []
+    target_days = None
     versions = reference_revisions(db, account_id) if scan else []
+    risk_inputs = None
     if manual_scan:
-        if saved and saved["current"] and saved["track_live_revision"] and risk.get("version") == RISK_VERSION:
-            previous = risk
-        saved = risk = None
+        digest = sha256()
+        digest.update(repr((account["currency"], account["label"], strategy)).encode())
+        for trade in trades:
+            digest.update(repr(tuple(trade.get(key) for key in (
+                "ticket", "position", "symbol", "side", "opened", "closed", "lots", "entry", "exit",
+                "profit", "contract", "conversion", "origin",
+            ))).encode())
+        risk_inputs = digest.hexdigest()
+        dirty_days = {row[0] for row in db.execute("SELECT day FROM risk_dirty_days WHERE account=?", (account_id,))}
+        dirty = {str(as_date(day)) for day in dirty_days}
+        exact_cache = (saved and saved["current"] and saved["track_live_revision"] and
+                       risk.get("version") == RISK_VERSION and risk.get("input_signature") == risk_inputs and
+                       risk.get("reference_revisions") == versions and not risk.get("retryable") and not dirty)
+        if exact_cache:
+            risk["window"] = [first_day, last_day]
+        else:
+            if saved and saved["track_live_revision"] and (
+                risk.get("input_signature") == risk_inputs or saved["current"] and risk.get("version") == 6
+            ):
+                previous = dict(risk, days=[day for day in risk["days"] if day["date"] not in dirty
+                                           and (not active or day["date"] != str(as_date(last_day)))])
+                if (dirty and not active and risk.get("version") == RISK_VERSION and not risk.get("retryable")
+                        and risk.get("reference_revisions") == versions and risk.get("window") == [first_day, last_day]):
+                    target_days = dirty_days
+                    retained_days = previous["days"]
+                    previous = None
+            saved = risk = None
     elif saved and saved["track_live_revision"] and scan and (
             risk.get("version") != RISK_VERSION or risk.get("reference_revisions", []) != versions):
         previous = risk
@@ -376,8 +404,16 @@ def report(db, account_id, period, *, scan=False, manual_scan=False, candidate_c
                               WHERE account=? AND candidates=? AND seconds=?""",
                            (account_id, candidate_count, seconds)).fetchone()
         risk = cached_analysis(db, account_id, trades, first_day, last_day, count=candidate_count, seconds=seconds,
-                               versions=versions, previous=previous, verify_all_batches=bool(scope and scope[0]),
+                               versions=versions, previous=previous, target_days=target_days,
+                               verify_all_batches=bool(scope and scope[0]),
                                use_cache=not manual_scan, progress=progress)
+        if retained_days:
+            risk["days"] = sorted(retained_days + risk["days"], key=lambda day: day["date"])
+            sources = {day["quote_source"] for day in risk["days"] if day.get("quote_source")}
+            risk["source"] = "、".join(sorted(sources)) or None
+        if risk_inputs:
+            risk["input_signature"] = risk_inputs
+            risk["window"] = [first_day, last_day]
     if risk is not None and saved:
         if not saved["track_live_revision"] or "source" not in risk:
             risk["source"] = saved["source"]
@@ -473,6 +509,10 @@ def report(db, account_id, period, *, scan=False, manual_scan=False, candidate_c
         best = max((d for d in results if d["batch"]), key=lambda d: d["batch"]["value"], default=None)
         row["daily_loss"] = best["batch"]["value"] if best else None
         row["daily_loss_date"] = best["date"] if best else None
+        row["daily_loss_precision"] = best.get("precision") or "tick" if best else None
+        row["daily_loss_partial"] = bool(best and (best.get("quote_coverage") is False or any(
+            day.get("candidates") and (not day["batch"] or day.get("quote_coverage") is False) for day in results
+        )))
         row["daily_loss_note"] = " · ".join(filter(None, (best["date"], best.get("quote_source") or risk.get("source"),
                                                           best["status"], "按现有报价估值" if best.get("quote_coverage") is False else None)
                                                    )) if best else results[0]["status"] if results else None

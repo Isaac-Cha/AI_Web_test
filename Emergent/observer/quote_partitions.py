@@ -3,17 +3,30 @@
 from collections import OrderedDict
 from heapq import merge
 from pathlib import Path
+from zlib import decompress
+
+
+def reference_path(directory, filename):
+    directory = Path(directory)
+    released = directory / "quote-library-current" / filename
+    return released.resolve() if released.is_file() else directory / filename
 
 
 class QuotePartitions:
     def __init__(self, db, dataset):
         self.directory = Path(dataset).parent
         self.cache = OrderedDict()
+        self.blocks = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='quote_partitions'").fetchone():
             self.partitions = db.execute("""SELECT account,symbol,file,first,last,records FROM quote_partitions
                                             ORDER BY first""").fetchall()
         else:
             self.partitions = []
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='quote_partition_blocks'").fetchone():
+            for file, first, last, offset, length, records in db.execute(
+                "SELECT file,first,last,offset,length,records FROM quote_partition_blocks ORDER BY offset"
+            ):
+                self.blocks.setdefault(file, []).append((first, last, offset, length, records))
 
     def close(self):
         self.cache.clear()
@@ -48,6 +61,8 @@ class QuotePartitions:
         _, _, name, _, _, size = partition
         if Path(name).name != name:
             raise ValueError("报价分区文件名无效")
+        if name in self.blocks:
+            return self.read_blocks(name, first, stop)
         if name not in self.cache:
             path = self.directory / name
             dtype = np.dtype([("time", "<i8"), ("bid", "<f8"), ("ask", "<f8")])
@@ -61,3 +76,27 @@ class QuotePartitions:
         lo, hi = np.searchsorted(ticks["time"], [first, stop])
         selected = ticks[lo:hi]
         return zip(selected["time"].tolist(), selected["bid"].tolist(), selected["ask"].tolist())
+
+    def read_blocks(self, name, first, stop):
+        import numpy as np
+
+        dtype = np.dtype([("time", "<i8"), ("bid", "<f8"), ("ask", "<f8")])
+        for lower, upper, offset, length, records in self.blocks[name]:
+            if lower >= stop or upper < first:
+                continue
+            key = name, offset
+            if key not in self.cache:
+                with (self.directory / name).open("rb") as stream:
+                    stream.seek(offset)
+                    raw = decompress(stream.read(length))
+                if len(raw) != records * dtype.itemsize:
+                    raise ValueError("压缩报价分区长度与入库记录不符")
+                planes = np.frombuffer(raw, dtype=np.uint8).reshape(dtype.itemsize, records)
+                self.cache[key] = planes.T.copy().view(dtype).reshape(-1)
+                if len(self.cache) > 3:
+                    self.cache.popitem(last=False)
+            self.cache.move_to_end(key)
+            ticks = self.cache[key]
+            lo, hi = np.searchsorted(ticks["time"], [first, stop])
+            selected = ticks[lo:hi]
+            yield from zip(selected["time"].tolist(), selected["bid"].tolist(), selected["ask"].tolist())

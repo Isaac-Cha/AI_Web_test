@@ -16,10 +16,11 @@ try:
 except ImportError:
     np = None
 
-from quote_partitions import QuotePartitions
+from quote_partitions import QuotePartitions, reference_path
 from storage import DAY, as_date, as_time, day_number, market_key, rows, time_key
 
-RISK_VERSION = 6
+RISK_VERSION = 7
+MINUTE = 60_000
 MAX_TICK_GAP = 30_000
 QUOTE_COVERAGE_NOTES = frozenset(("持仓区间报价不完整", "部分持仓片段无逐笔报价"))
 LOG = logging.getLogger(__name__)
@@ -125,6 +126,10 @@ class QuoteReader:
         self.quote_symbols = defaultdict(list)
         for row in db.execute("SELECT DISTINCT symbol FROM quotes WHERE account=?", (account,)):
             self.quote_symbols[market_key(row[0])].append(row[0])
+        self.minute_symbols = defaultdict(list)
+        for row in db.execute("SELECT DISTINCT symbol FROM quote_minutes WHERE account=?", (account,)):
+            self.minute_symbols[market_key(row[0])].append(row[0])
+        self.minutes = {}
         self.reference_symbols = defaultdict(list)
         for name in self.references:
             self.reference_symbols[market_key(name)].append(name)
@@ -135,6 +140,11 @@ class QuoteReader:
         self.errors = set()
         self.logged_errors = set()
         self.read_days = 0
+
+    def minute_available(self, symbol):
+        family = market_key(symbol)
+        return bool(self.minute_symbols.get(family) or any(
+            link.get("has_minutes") for name in self.reference_symbols[family] for link, _ in self.references[name]))
 
     def bounds(self, symbol, day):
         key = symbol, day
@@ -197,7 +207,24 @@ class QuoteReader:
                 for i in incomplete:
                     window, tape, _ = sections[i]
                     candidate = points_in(fallback, window)
-                    if candidate[0] and self._coverage_score(candidate[0], [window]) > self._coverage_score(tape[0], [window]):
+                    if not candidate[0]:
+                        continue
+                    base_score = self._coverage_score(tape[0], [window])
+                    candidate_score = self._coverage_score(candidate[0], [window])
+                    if tape[0] and not candidate_score[0]:
+                        edges = [window[0], *tape[0], window[1]]
+                        extra = [points_in(candidate, (left + int(left >= tape[0][0]), right)) for left, right in zip(edges, edges[1:])
+                                 if right - left > MAX_TICK_GAP]
+                        additions = sum(len(block[0]) for block in extra)
+                        if additions:
+                            merged = list(merge(zip(*tape), *(zip(*part) for part in extra), key=lambda row: row[0]))
+                            supplemented = tuple(list(column) for column in zip(*merged))
+                            score = self._coverage_score(supplemented[0], [window])
+                            if score > base_score and score >= candidate_score:
+                                source = "、".join(dict.fromkeys((sections[i][2], link["source"])))
+                                sections[i] = (window, supplemented, source)
+                                continue
+                    if candidate_score > base_score:
                         sections[i] = (window, candidate, link["source"])
             self.sources[key] = "、".join(dict.fromkeys(source for _, tape, source in sections if tape[0])) or None
             time, bid, ask = ([value for _, tape, _ in sections for value in tape[i]] for i in range(3))
@@ -214,6 +241,40 @@ class QuoteReader:
 
     def source(self, symbol, day):
         return self.sources.get((symbol, day))
+
+    def minute_extreme(self, symbol, day, side, first, last, gaps):
+        if not gaps or not self.minute_available(symbol):
+            return None, []
+        family = market_key(symbol)
+        key = symbol, day
+        if key not in self.minutes:
+            self.minutes = {entry: data for entry, data in self.minutes.items() if entry[1] == day}
+            bars = {}
+            def read(db, account, name, offset):
+                for stamp, low, high in db.execute(
+                    """SELECT time,bid_low,ask_high FROM quote_minutes WHERE account=? AND symbol=?
+                        AND time>=? AND time<? ORDER BY time""", (account, name, day * DAY + offset, (day + 1) * DAY + offset)
+                ):
+                    if (stamp - offset) % MINUTE == 0:
+                        bars.setdefault(stamp - offset, (low, high))
+            for name in sorted(self.minute_symbols[family], key=lambda name: name != symbol):
+                read(self.db, self.account, name, 0)
+            for name in sorted(self.reference_symbols[family], key=lambda name: name != symbol):
+                for link, db in self.references[name]:
+                    offsets = link.get("clock_days")
+                    offset = offsets.get(day) if offsets is not None else link["offset_ms"]
+                    if link.get("has_minutes") and offset is not None:
+                        read(db, link["quote_account"], link["quote_symbol"], offset)
+            self.minutes[key] = bars
+        bars = self.minutes[key]
+        minutes = sorted({stamp for lo, hi in gaps
+                          for stamp in range(max((first + MINUTE - 1) // MINUTE, lo // MINUTE) * MINUTE,
+                                             min(last // MINUTE * MINUTE, hi), MINUTE) if stamp in bars})
+        if not minutes:
+            return None, []
+        index = 0 if side == "buy" else 1
+        extreme = (min if side == "buy" else max)(minutes, key=lambda stamp: bars[stamp][index])
+        return (extreme, bars[extreme][index]), minutes
 
     def uncovered(self, symbol, day, first, last):
         times, _, _ = self.tape(symbol, day)
@@ -310,10 +371,28 @@ def bound_for(batch, parts, bounds):
     return max(loss(batch.side, price, weighted, sized) for _, _, _, weighted, sized in parts)
 
 
+def without_covered_minutes(gaps, minutes):
+    remaining = []
+    for first, last in gaps:
+        for stamp in minutes:
+            if stamp >= last:
+                break
+            if stamp + MINUTE <= first:
+                continue
+            if first < stamp:
+                remaining.append((first, stamp))
+            first = stamp + MINUTE
+        if first < last:
+            remaining.append((first, last))
+    return remaining
+
+
 def evaluate(reader, batch, parts, day, upper, *, convert_usdjpy=False):
     worst = at = None
     priced = 0
     empty_fragments = []
+    used_minutes = set()
+    m1_peak = False
     for first, last, _, weighted, sized in parts:
         if weighted is None:
             continue
@@ -325,14 +404,22 @@ def evaluate(reader, batch, parts, day, upper, *, convert_usdjpy=False):
             time, value = mark
         else:
             extreme = reader.extreme(batch.symbol, day, batch.side, first, last)
-            if extreme is None:
+            fallback, minutes = reader.minute_extreme(batch.symbol, day, batch.side, first, last,
+                                                      reader.uncovered(batch.symbol, day, first, last)
+                                                      if reader.minute_available(batch.symbol) else [])
+            minute_peak = bool(fallback and (not extreme or
+                               loss(batch.side, fallback[1], weighted, sized) > loss(batch.side, extreme[1], weighted, sized)))
+            used_minutes.update(minutes)
+            mark = fallback if minute_peak else extreme
+            if mark is None:
                 empty_fragments.append((first, last))
                 continue
-            time, price = extreme
+            time, price = mark
             value = loss(batch.side, price, weighted, sized)
         priced += 1
         if worst is None or value > worst:
             worst, at = value, time
+            m1_peak = not convert_usdjpy and minute_peak
     # A source bound can only certify the result if it encloses observed quotes.
     if upper is not None and worst is not None and worst > upper + 1e-7:
         upper = None
@@ -340,7 +427,9 @@ def evaluate(reader, batch, parts, day, upper, *, convert_usdjpy=False):
                 lots=max(part[2] for part in parts), cumulative_lots=fsum(trade["lots"] for trade in batch.trades),
                 upper=upper, value=worst,
                 at=as_time(at) if at is not None else None, priced=priced, segments=len(parts),
-                first=as_time(parts[0][0]), last=as_time(parts[-1][1]))
+                first=as_time(parts[0][0]), last=as_time(parts[-1][1]), used_m1=bool(used_minutes),
+                _priced_minutes=sorted(used_minutes),
+                precision="m1" if m1_peak else "tick" if worst is not None else None)
     return result, empty_fragments
 
 
@@ -390,7 +479,7 @@ def worst_portfolio_mark(exposure, tapes, dynamic_symbols, first, last):
     return best
 
 
-def evaluate_portfolio(selected, tapes, sources, dynamic_symbols):
+def evaluate_portfolio(selected, tapes, sources, dynamic_symbols, reader=None, day=None):
     events = defaultdict(list)
     for batch, parts, _ in selected:
         for first, last, lots, weighted, sized in parts:
@@ -401,6 +490,7 @@ def evaluate_portfolio(selected, tapes, sources, dynamic_symbols):
     exposure = {}
     best = None
     processed = priced = 0
+    used_m1 = False
     times = sorted(events)
     for first, last in zip(times, times[1:]):
         for symbol, side, change in events[first]:
@@ -417,6 +507,21 @@ def evaluate_portfolio(selected, tapes, sources, dynamic_symbols):
             continue
         processed += 1
         mark = worst_portfolio_mark(exposure, tapes, dynamic_symbols, first, last)
+        minute_peak = False
+        if reader and len(exposure) == 1:
+            symbol, sides = next(iter(exposure.items()))
+            if len(sides) == 1 and symbol not in dynamic_symbols and reader.minute_available(symbol):
+                side, (_, _, size, entry, missing) = next(iter(sides.items()))
+                if not missing:
+                    fallback, minutes = reader.minute_extreme(symbol, day, side, first, last,
+                                                              reader.uncovered(symbol, day, first, last))
+                    used_m1 = used_m1 or bool(minutes)
+                    if fallback:
+                        stamp, price = fallback
+                        floating = price * size - entry if side == "buy" else entry - price * size
+                        if mark is None or floating < mark[1]:
+                            mark = stamp, floating
+                            minute_peak = True
         if mark is None:
             continue
         priced += 1
@@ -427,7 +532,10 @@ def evaluate_portfolio(selected, tapes, sources, dynamic_symbols):
             symbols = sorted(exposure)
             best = dict(batch="持仓组合", symbol="、".join(symbols), orders=orders, lots=lots,
                         cumulative_lots=lots, floating=floating, value=max(0.0, -floating), at=as_time(stamp),
+                        precision="m1" if minute_peak else "tick",
                         quote_source="、".join(dict.fromkeys(sources[symbol] for symbol in symbols if sources[symbol])))
+    if best:
+        best["used_m1"] = used_m1
     return best, priced, processed
 
 
@@ -538,7 +646,7 @@ def pending_inputs(details):
 
 def complete_risk_day(day):
     return bool(day.get("batch") and (day.get("quote_coverage") is True or day.get("status") == "已由日价上界核实")
-                and not day.get("pending"))
+                and not day.get("pending") and day.get("precision") != "m1")
 
 
 def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=None, previous=None, target_days=None,
@@ -566,7 +674,7 @@ def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=
     per_order = fixed_manual or ((count, seconds) == (5, 3) and use_single_orders(batches, trades))
     mode = "portfolio" if fixed_manual else "order" if per_order else "batch"
     complete_days = {}
-    reusable = previous if previous and previous.get("version") == RISK_VERSION and previous.get("mode") == mode else {}
+    reusable = previous if previous and previous.get("version") in (6, RISK_VERSION) and previous.get("mode") == mode else {}
     for row in reusable.get("days", []):
         if complete_risk_day(row):
             day = day_number(time_key(row["date"]))
@@ -644,9 +752,10 @@ def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=
             for batch, parts, upper in items:
                 item, empty_fragments = evaluate(reader, batch, parts, day, upper if source == "账号报价" else None,
                                                  convert_usdjpy=symbol in dynamic_symbols)
-                item["quote_source"] = source
+                item["quote_source"] = "、".join(filter(None, (source, "双边 M1" if item["used_m1"] else None))) or None
                 item["_empty_fragments"] = empty_fragments
-                item["_coverage_gaps"] = reader.uncovered(symbol, day, parts[0][0], parts[-1][1])
+                gaps = reader.uncovered(symbol, day, parts[0][0], parts[-1][1])
+                item["_coverage_gaps"] = without_covered_minutes(gaps, item.pop("_priced_minutes"))
                 item["quote_covered"] = not item["_coverage_gaps"]
                 item["quote_error"] = (symbol, day) in reader.errors
                 item["missing_scale"] = any(part[3] is None for part in parts)
@@ -662,7 +771,9 @@ def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=
         with_value = [row for row in details if row["value"] is not None]
         best = max(with_value, key=lambda row: row["value"], default=None)
         if fixed_manual:
-            best, priced_intervals, portfolio_intervals = evaluate_portfolio(selected, tapes, tape_sources, dynamic_symbols)
+            best, priced_intervals, portfolio_intervals = evaluate_portfolio(selected, tapes, tape_sources, dynamic_symbols, reader, day)
+            if best and best.get("used_m1"):
+                best["quote_source"] = "、".join(filter(None, (best.get("quote_source"), "双边 M1")))
         if best is None:
             missing_scale = any(item["missing_scale"] for item in details)
             missing_quotes = any(item["quote_source"] is None for item in details)
@@ -695,6 +806,9 @@ def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=
         portfolio_coverage = dict(priced=priced_intervals, intervals=portfolio_intervals) if fixed_manual else None
         daily.append(dict(date=str(as_date(day)), batch=best, status=status, candidates=total_batches,
                           evaluated=len(details), quote_source=best.get("quote_source") if best else None,
+                          precision=("m1" if (best.get("used_m1") if fixed_manual
+                                             else any(item.get("used_m1") for item in details))
+                                     else "tick") if best else None,
                           quote_coverage=bool(details) and not pending and not coverage_notes
                           and all(row["priced"] == row["segments"] for row in details)
                           and (not fixed_manual or priced_intervals == portfolio_intervals),
@@ -724,7 +838,18 @@ def linked_sources(db, account, location):
                             ORDER BY symbol,priority,dataset""", (account, account)):
         filename = link["dataset"]
         if location and Path(filename).name == filename and filename.endswith(".sqlite3"):
-            yield link, Path(location).with_name(filename)
+            yield link, reference_path(Path(location).parent, filename)
+
+
+def account_clock_dataset(dataset, account):
+    return f"{dataset}:account:{account}"
+
+
+def clock_library(db, dataset, account):
+    row = db.execute("""SELECT dataset,clock_revision FROM quote_libraries WHERE dataset IN (?,?)
+                        ORDER BY dataset=? DESC LIMIT 1""",
+                     (dataset, account_clock_dataset(dataset, account), account_clock_dataset(dataset, account))).fetchone()
+    return tuple(row) if row else None
 
 
 def reference_revisions(db, account):
@@ -742,11 +867,13 @@ def reference_revisions(db, account):
                         latest[key] = row[0] if row else 0
                 except sqlite3.Error:
                     pass
-        library = db.execute("SELECT clock_revision FROM quote_libraries WHERE dataset=?", (link["dataset"],)).fetchone()
+        library = clock_library(db, link["dataset"], account)
         version = [link["symbol"], link["dataset"], latest[key], link["quote_account"], link["quote_symbol"],
                    link["offset_ms"], link["source"], link["priority"]]
         if library:
-            version.append(library[0])
+            version.append(library[1])
+            if library[0] != link["dataset"]:
+                version.append(library[0])
         versions.append(version)
     return versions
 
@@ -799,11 +926,19 @@ def cached_analysis(db, account, trades, first, last, *, count, seconds, version
                 continue
             if source in quote_partitions:
                 link["partitions"] = quote_partitions[source]
-            if server and db.execute("SELECT 1 FROM quote_libraries WHERE dataset=?", (link["dataset"],)).fetchone():
+            source_db = readers[source]
+            link["has_minutes"] = bool(source_db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='quote_minutes'"
+            ).fetchone() and source_db.execute(
+                "SELECT 1 FROM quote_minutes WHERE account=? AND symbol=? LIMIT 1",
+                (link["quote_account"], link["quote_symbol"])
+            ).fetchone())
+            library = clock_library(db, link["dataset"], account)
+            if server and library:
                 own_clocks = dict(db.execute("""SELECT day,offset_ms FROM quote_library_clock_days
                                                         WHERE dataset=? AND server=? AND day BETWEEN ? AND ?""",
-                                                      (link["dataset"], server[0], first, last)).fetchall())
-                link["clock_days"] = shared_clocks | own_clocks if link["dataset"] in HISTDATA_FOREX else own_clocks
+                                                      (library[0], server[0], first, last)).fetchall())
+                link["clock_days"] = shared_clocks | own_clocks if library[0] in HISTDATA_FOREX else own_clocks
             linked[link["symbol"]].append((link, readers[source]))
         result = analyze(db, account, trades, first, last, count=count, seconds=seconds,
                          references=linked, previous=previous, target_days=scope, progress=progress,

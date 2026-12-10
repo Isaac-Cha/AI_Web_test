@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import closing
 from time import monotonic, time
 
+from collectors.align_reference_clocks import prepare_shared_references
 from list_metrics import settled_returns
 from profit_curve import profit_curve_thumbnail
 from reports import BalanceLedger, report
@@ -126,6 +127,14 @@ def calculate(job, writer, open_db):
     candidates, seconds = job["candidates"], job["seconds"]
     report_args = dict(candidate_count=candidates, seconds=seconds)
     last_update = 0
+    calibration_warning = None
+    if job["recalculate"]:
+        progress(writer, job, "references")
+        try:
+            prepare_shared_references(writer, account, job["generation"])
+        except (sqlite3.Error, OSError, ValueError):
+            LOG.warning("Account %s reference calibration unavailable", account, exc_info=True)
+            calibration_warning = "部分参考报价暂未完成时间核对，已继续计算可用报价。"
 
     def risk_progress(index, total, day):
         nonlocal last_update
@@ -170,7 +179,7 @@ def calculate(job, writer, open_db):
     days = risk["days"] if risk else []
     priced = sum(bool(d.get("batch")) for d in days)
     pending = sum(any(item["reason"] not in QUOTE_COVERAGE_NOTES for item in d.get("pending", ())) for d in days)
-    warning = "部分参考报价暂时无法读取，已保存可计算的结果。" if risk and risk.get("retryable") else None
+    warning = "部分参考报价暂时无法读取，已保存可计算的结果。" if risk and risk.get("retryable") else calibration_warning
     with writer:
         writer.execute("BEGIN IMMEDIATE")
         current = report_job(writer, account)
@@ -183,6 +192,8 @@ def calculate(job, writer, open_db):
                               body=excluded.body,track_live_revision=1""",
                            (account, revision[0], candidates, seconds, risk.get("source") or "账号报价",
                             json.dumps(risk, ensure_ascii=False, allow_nan=False, separators=(",", ":"))))
+            if not warning:
+                writer.execute("DELETE FROM risk_dirty_days WHERE account=? AND revision<=?", (account, revision[0]))
         writer.executemany("""INSERT INTO report_cache VALUES (?,?,?,?)
                               ON CONFLICT(account,period) DO UPDATE SET signature=excluded.signature,body=excluded.body""",
                            ((account, period, f"job:{job['generation']}", body) for period, body in bodies.items()))

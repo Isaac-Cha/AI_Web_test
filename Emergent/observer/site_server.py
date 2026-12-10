@@ -25,6 +25,7 @@ from report_jobs import PERIODS, ReplacedJob, calculate, claim, enqueue_report, 
 from risk import reference_revisions
 from site_admin import admin_router, curated_entries, management_key
 from site_evaluation import RUBRIC, EvaluationProviderError, evaluate, evidence, settings
+from site_quote_release import quote_library_version, release_router
 from site_public import account_list_fields, clean_assessment, public_entry, published_list_fields
 from statistics_images import image_type
 from storage import connect, find_matching_account, upsert_account
@@ -154,31 +155,38 @@ class BackgroundJobs:
             for kind in self.pending:
                 self.schedule(kind, int(owner))
         threads = [self.start_thread(name) for name in self.pending]
-        if os.getenv("OBSERVER_QUOTE_PROFILE"):
-            thread = Thread(target=self.refresh_quotes, daemon=True, name="observer-quotes")
-            thread.start()
-            threads.append(thread)
+        thread = Thread(target=self.refresh_quotes, daemon=True, name="observer-quotes")
+        thread.start()
+        threads.append(thread)
         return threads
 
     def refresh_quotes(self):
         while not self.stop.is_set():
             rules = quote_profile()
-            if rules is not None:
+            try:
+                version_tag = quote_library_version(self.root)
+            except OSError:
+                LOG.warning("Observer quote library marker could not be read")
+                version_tag = ""
+            if rules is not None or version_tag:
                 for file in self.root.glob("owner-*.sqlite3"):
                     owner = file.stem.removeprefix("owner-")
                     if not owner.isascii() or not owner.isdigit():
                         continue
                     try:
                         with closing(tenant(self.root, int(owner))) as db:
-                            for account in db.execute("SELECT id,platform,server FROM accounts").fetchall():
+                            for account in db.execute("""SELECT a.id,a.platform,a.server FROM accounts a
+                                WHERE EXISTS (SELECT 1 FROM trades t WHERE t.account=a.id)""").fetchall():
                                 with db:
                                     db.execute("BEGIN IMMEDIATE")
                                     account_id = account["id"]
-                                    apply_quote_profile(db, account_id, account["platform"], account["server"], rules)
-                                    version = json.dumps(reference_revisions(db, account_id), ensure_ascii=False)
+                                    if rules is not None:
+                                        apply_quote_profile(db, account_id, account["platform"], account["server"], rules)
+                                    version = json.dumps([version_tag,
+                                        reference_revisions(db, account_id) if rules is not None else []], ensure_ascii=False)
                                     previous = db.execute("SELECT signature FROM site_quote_revisions WHERE account=?",
                                                           (account_id,)).fetchone()
-                                    if (previous[0] if previous else "[]") == version:
+                                    if previous and previous[0] == version:
                                         continue
                                     db.execute("""INSERT INTO site_quote_revisions VALUES (?,?)
                                                   ON CONFLICT(account) DO UPDATE SET signature=excluded.signature""",
@@ -331,6 +339,7 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
             thread.join(timeout=2)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.include_router(release_router(PREFIX, root))
 
     @app.middleware("http")
     async def prevent_cache(request, call_next):
@@ -621,6 +630,20 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
         visibility["contact_fields"] = list(published.get("uploader", {}).get("contacts", {}))
         return {"calculation": state, "report": json.loads(saved["body"]) if saved else None,
                 "visibility": visibility, "uploader": uploader_profile(user)}
+
+    @app.post(PREFIX + "/accounts/{account}/recalculate", status_code=202)
+    def recalculate(account: int, request: Request):
+        check_origin(request)
+        owner = authenticated(request)["id"]
+        with closing(tenant(root, owner)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM accounts WHERE id=?", (account,)).fetchone():
+                raise HTTPException(404, "账号不存在")
+            if not db.execute("SELECT 1 FROM trades WHERE account=? LIMIT 1", (account,)).fetchone():
+                raise HTTPException(409, "请先上传历史订单")
+            job = enqueue_report(db, account)
+        jobs.schedule("reports", owner)
+        return {"calculation": job}
 
     @app.put(PREFIX + "/accounts/{account}/visibility")
     def set_visibility(account: int, change: Visibility, request: Request):

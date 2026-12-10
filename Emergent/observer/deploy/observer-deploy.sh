@@ -13,6 +13,7 @@ SNAPSHOT="$OBS_SRC/deploy/public-catalog.json"
 DATA_DIR=/opt/emergent/observer-data
 CATALOG="$DATA_DIR/public-catalog.json"
 INITIAL_CATALOG_SHA=c9c68afc581ecd3adfad6acece742ab924159010bc25317d609d73d95caf6885
+PREVIOUS_CATALOG_SHA=034e4e8eab6b6ea28227484fecc9025ad27def2d094270eb413ae0c47d2a53f6
 VENV_DIR=/opt/emergent/observer-venv
 ENV_FILE=/opt/emergent/observer-api.env
 UNIT=/etc/systemd/system/observer-api.service
@@ -112,7 +113,8 @@ mkdir -p "$DATA_DIR"
 chmod 700 "$DATA_DIR"
 if [ -f "$CATALOG" ]; then
   LIVE_CATALOG_SHA=$(sha256sum "$CATALOG" | cut -d' ' -f1)
-  if [ "$LIVE_CATALOG_SHA" = "$INITIAL_CATALOG_SHA" ] && [ -f "$SNAPSHOT" ] && ! cmp -s "$CATALOG" "$SNAPSHOT"; then
+  if { [ "$LIVE_CATALOG_SHA" = "$INITIAL_CATALOG_SHA" ] || [ "$LIVE_CATALOG_SHA" = "$PREVIOUS_CATALOG_SHA" ]; } &&
+     [ -f "$SNAPSHOT" ] && ! cmp -s "$CATALOG" "$SNAPSHOT"; then
     install -m 600 "$CATALOG" "$BACKUP_DIR/observer-catalog-$STAMP.json"
     CATALOG_TEMP=$(mktemp "$DATA_DIR/.public-catalog.XXXXXX")
     install -m 600 "$SNAPSHOT" "$CATALOG_TEMP"

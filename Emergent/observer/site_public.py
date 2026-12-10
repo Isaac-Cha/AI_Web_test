@@ -25,7 +25,7 @@ SUMMARY_FIELDS = ("balance", "initial", "profit", "win_rate", "under_three_minut
                   "frequency", "buy", "sell", "symbols", "separate_fees", "under_three_minutes_count",
                   "timed_closed_count")
 PERIOD_FIELDS = ("date", "count", "lots", "profit", "booked_return", "deposit", "withdrawal",
-                 "balance", "daily_loss", "daily_loss_rate")
+                 "balance", "daily_loss", "daily_loss_rate", "daily_loss_precision", "daily_loss_partial")
 
 
 def pick(data, fields):
@@ -47,8 +47,9 @@ def project_report(report, public_account):
     if "spreads" in summary:
         visible["spreads"] = [pick(quote, ("symbol", "points", "bid", "ask", "time", "recorded"))
                               for quote in summary["spreads"]]
-    if batch := (summary.get("all_batches") or {}).get("batch"):
-        visible["all_batches"] = {"batch": pick(batch, ("value",))}
+    risk = summary.get("all_batches") or {}
+    if batch := risk.get("batch"):
+        visible["all_batches"] = {**pick(risk, ("precision", "quote_coverage")), "batch": pick(batch, ("value",))}
     account = {**public_account, **pick(report.get("account") or {}, ("leverage",))}
     return {"account": account, "summary": visible, "periods": [
         pick(row, PERIOD_FIELDS) for row in report.get("periods", [])

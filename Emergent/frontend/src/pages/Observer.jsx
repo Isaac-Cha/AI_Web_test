@@ -248,7 +248,12 @@ export function Performance({ data, period, setPeriod, assessment }) {
           <td className={numberClass(row.booked_return)}>{pct(row.booked_return)}</td>
           <td>{value(row.deposit)}</td><td>{value(row.withdrawal)}</td><td>{value(row.balance)}</td>
           <td className={numberClass(-row.daily_loss)} title={row.daily_loss_note || "暂无可用的历史浮亏数据"}>
-            {Number.isFinite(row.daily_loss) ? value(-row.daily_loss) : "—"}</td>
+            {Number.isFinite(row.daily_loss) ? <>
+              {value(-row.daily_loss)}
+              {row.daily_loss_precision && <small className="block text-xs text-slate-400">
+                {row.daily_loss_precision === "m1" ? "M1 估算" : "Tick 估值"}{row.daily_loss_partial ? " · 部分覆盖" : ""}
+              </small>}
+            </> : "—"}</td>
         </tr>)}
       </Table>
     </section>
@@ -525,6 +530,16 @@ export default function Observer() {
     finally { setBusy(false); }
   }
 
+  async function recalculate() {
+    setError("");
+    setBusy(true);
+    try {
+      const { calculation } = await api("/accounts/" + account + "/recalculate", "POST");
+      setDetail((previous) => previous?.report?.account?.id === account ? { ...previous, calculation } : previous);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
   async function setVisibility(publicly, label, contactFields) {
     setError("");
     setSavingVisibility(true);
@@ -577,7 +592,11 @@ export default function Observer() {
         <div className="flex flex-wrap items-center gap-3">
           <button className={control} onClick={() => open(null)}>返回账号列表</button>
           {s && <strong>{[isPublic ? s.account.label : s.account.login, s.account.server, s.account.currency].filter(Boolean).join(" · ")}</strong>}
-          <span role="status" className="text-sm text-slate-300">{isPublic && s ? "公开分析 · 只读" : stateLabels[calcState] || "读取统计中"}</span>
+          <span role="status" className="text-sm text-slate-300">{isPublic && s ? "公开分析 · 只读" :
+            calcState === "running" && detail?.calculation?.phase === "references" ? "正在核对参考报价时间" :
+              stateLabels[calcState] || "读取统计中"}</span>
+          {!isPublic && s?.summary?.count > 0 && <button className={control}
+            disabled={busy || calcState === "queued" || calcState === "running"} onClick={recalculate}>计算历史浮亏</button>}
         </div>
         <Uploader uploader={detail?.uploader} isPublic={isPublic} />
         {s && <Performance key={account} data={s} period={period} setPeriod={setPeriod} assessment={<section className={panel + " space-y-3"}>

@@ -80,6 +80,18 @@ CREATE TABLE IF NOT EXISTS quotes (
  bid REAL NOT NULL, ask REAL NOT NULL, PRIMARY KEY(account,symbol,time,bid,ask)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS data_revisions (account INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS reference_alignment_state (
+ account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, dataset TEXT NOT NULL,
+ signature TEXT NOT NULL, PRIMARY KEY(account,dataset)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS risk_dirty_days (
+ account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, day INTEGER NOT NULL,
+ revision INTEGER NOT NULL, PRIMARY KEY(account,day)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS quote_minutes (
+ account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, symbol TEXT NOT NULL,
+ time INTEGER NOT NULL, bid_low REAL NOT NULL, ask_high REAL NOT NULL, PRIMARY KEY(account,symbol,time)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS risk_quote_links (
  account INTEGER NOT NULL REFERENCES accounts(id), symbol TEXT NOT NULL,
  dataset TEXT NOT NULL, quote_account INTEGER NOT NULL, quote_symbol TEXT NOT NULL,
@@ -380,6 +392,7 @@ def delete_account(db, account_id, identity):
     for table in tables:
         if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone():
             db.execute(f"DELETE FROM {table} WHERE account=?", (account_id,))
+    db.execute("DELETE FROM quote_libraries WHERE dataset LIKE ?", (f"%:account:{account_id}",))
     db.execute("DELETE FROM accounts WHERE id=?", (account_id,))
 
 
@@ -403,6 +416,7 @@ CSV_REQUIRED = {
     "cash": {"ticket", "kind", "time", "amount"},
     "snapshots": {"time", "balance", "equity"},
     "quotes": {"symbol", "time", "bid", "ask"},
+    "quote_minutes": {"symbol", "time", "bid_low", "ask_high"},
     "spread_snapshots": {"symbol", "time", "bid", "ask", "point"},
     "mt4_bars": {"symbol", "time", "open", "high", "low", "close"},
     "quote_days": {"symbol", "date"},
@@ -586,6 +600,16 @@ def parse_quote_day(item):
     return symbol, day_number(time_key(item.get("date"))), low, high, int(verified == "1")
 
 
+def parse_quote_minute(item):
+    symbol = clean(item, "symbol")
+    stamp = time_key(item.get("time"))
+    low = number(item.get("bid_low"), "bid_low", positive=True)
+    high = number(item.get("ask_high"), "ask_high", positive=True)
+    if not symbol or stamp % 60_000 or high < low:
+        raise ValueError("双边 M1 需要品种、整分钟起点，且 Ask 高点不得低于 Bid 低点")
+    return symbol, stamp, low, high
+
+
 IMPORTS = {
     "trades": (parse_import_trade, """
         INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -610,6 +634,10 @@ IMPORTS = {
         floating=excluded.floating,margin=excluded.margin,margin_level=excluded.margin_level
     """),
     "quotes": (parse_quote, "INSERT OR IGNORE INTO quotes VALUES (?,?,?,?,?)"),
+    "quote_minutes": (parse_quote_minute, """
+        INSERT INTO quote_minutes VALUES (?,?,?,?,?) ON CONFLICT(account,symbol,time) DO UPDATE SET
+        bid_low=excluded.bid_low,ask_high=excluded.ask_high
+    """),
     "spread_snapshots": (parse_spread_snapshot, """
         INSERT INTO spread_snapshots VALUES (?,?,?,?,?,?) ON CONFLICT(account,symbol,time) DO UPDATE SET
         bid=excluded.bid,ask=excluded.ask,point=excluded.point
@@ -631,6 +659,13 @@ def changed(db, account):
                   DO UPDATE SET revision=revision+1""", (account,))
 
 
+def mark_risk_days(db, account, days):
+    db.executemany("""INSERT INTO risk_dirty_days
+                       VALUES (?,?,COALESCE((SELECT revision FROM data_revisions WHERE account=?),0))
+                       ON CONFLICT(account,day) DO UPDATE SET revision=excluded.revision""",
+                   ((account, day, account) for day in days))
+
+
 def risk_scan_paused(db):
     row = db.execute("SELECT paused FROM risk_scan_control WHERE id=1").fetchone()
     return bool(row and row[0])
@@ -641,6 +676,7 @@ def import_records(db, account, kind, records, *, diagnostics=None):
     count = 0
     skipped = 0
     batch = []
+    risk_days = set()
     for index, item in enumerate(records, 1):
         try:
             record = parser(item)
@@ -651,6 +687,10 @@ def import_records(db, account, kind, records, *, diagnostics=None):
         if record is None:
             skipped += 1
             continue
+        if kind == "quote_days":
+            risk_days.add(record[1])
+        elif kind in ("quotes", "quote_minutes"):
+            risk_days.add(day_number(record[1]))
         batch.append((account, *record))
         count += 1
         if len(batch) == 4096:
@@ -663,6 +703,8 @@ def import_records(db, account, kind, records, *, diagnostics=None):
                       DO UPDATE SET revision=revision+1""", (account,))
     elif count:
         changed(db, account)
+        if risk_days:
+            mark_risk_days(db, account, risk_days)
     if skipped and diagnostics is not None:
         diagnostics["ignored_zero_volume"] = skipped
     return count
