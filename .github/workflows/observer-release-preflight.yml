@@ -1,0 +1,63 @@
+name: Prepare private observer data release
+
+on:
+  push:
+    branches: [observer-gpt-vps-diagnostic]
+    paths: ['.github/workflows/observer-release-preflight.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+      VPS_PORT: ${{ secrets.VPS_PORT }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authorize a limited upload and check storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
+          sshpass -p "$VPS_PASSWORD" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o LogLevel=ERROR -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -s' \
+            > "$RUNNER_TEMP/observer-release-state" <<'REMOTE'
+          set -euo pipefail
+          /opt/emergent/observer-venv/bin/python - <<'PY'
+          import hashlib, json, shutil, time
+          from pathlib import Path
+          from tempfile import NamedTemporaryFile
+          root = Path('/opt/emergent/observer-data')
+          print('release_disk_free=' + str(shutil.disk_usage(root).free))
+          print('release_catalog_hash=' + hashlib.sha256((root / 'public-catalog.json').read_bytes()).hexdigest())
+          if shutil.disk_usage(root).free < 13_000_000_000:
+              raise SystemExit('Insufficient space to stage the entire reference library.')
+          with NamedTemporaryFile(mode='w', dir=root, delete=False) as stream:
+              json.dump(dict(release='20261210-reference-v1', expires=int(time.time()) + 21600,
+                             sha256='820a8a22da8fec0abe686b434294e73a2b234560432de1729ef13739f41c345d'), stream)
+          Path(stream.name).replace(root / '.quote-release-access.json')
+          print('release_access=ready')
+          PY
+          REMOTE
+      - name: Report preflight status
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin observer-deploy-report
+          git checkout -B observer-deploy-report origin/observer-deploy-report
+          mkdir -p docs/deploy-reports
+          result="docs/deploy-reports/observer-data-release-${GITHUB_RUN_ID}.txt"
+          grep -E '^release_[a-z_]+=[a-f0-9]+$|^release_access=ready$' "$RUNNER_TEMP/observer-release-state" > "$result" || true
+          if [ ! -s "$result" ]; then printf 'release_access=unavailable\n' > "$result"; fi
+          cat "$result"
+          git add -- "$result"
+          git commit -m 'chore: observer reference release status'
+          git push origin observer-deploy-report
