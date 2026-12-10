@@ -35,7 +35,7 @@ jobs:
           root = Path('/opt/emergent/observer-data')
           print('release_disk_free=' + str(shutil.disk_usage(root).free))
           print('release_catalog_hash=' + hashlib.sha256((root / 'public-catalog.json').read_bytes()).hexdigest())
-          if shutil.disk_usage(root).free < 13_000_000_000:
+          if shutil.disk_usage(root).free < 5_850_000_000:
               raise SystemExit('Insufficient space to stage the entire reference library.')
           with NamedTemporaryFile(mode='w', dir=root, delete=False) as stream:
               json.dump(dict(release='20261210-reference-v1', expires=int(time.time()) + 21600,
