@@ -78,7 +78,7 @@ class SiteChecks(unittest.TestCase):
             os.environ["OBSERVER_SEED_API_KEY"] = "seed-fixture"
             self.assertEqual(settings(), ("seed-fixture", SEED_MODEL, ARK_RESPONSES))
             with patch("site_evaluation.urlopen", return_value=BytesIO(json.dumps(answer).encode())) as send:
-                review = evaluate({"count": 1}, *settings())
+                review = evaluate({"count": 1, "profit": 7}, *settings())
                 request = send.call_args.args[0]
                 self.assertEqual(request.full_url, ARK_RESPONSES)
                 self.assertEqual(request.get_header("Authorization"), "Bearer seed-fixture")
@@ -87,7 +87,14 @@ class SiteChecks(unittest.TestCase):
                 self.assertEqual(body["thinking"], {"type": "disabled"})
                 self.assertFalse(body["store"])
                 self.assertTrue(body["text"]["format"]["strict"])
+                references = body["text"]["format"]["schema"]["properties"]["references"]
+                self.assertEqual(references["items"], {"type": "string", "enum": ["count", "profit"]})
                 self.assertIsNone(review["score"])
+                model_result["references"] = ["profit.amount"]
+                answer["output"][0]["content"][0]["text"] = json.dumps(model_result)
+                send.return_value = BytesIO(json.dumps(answer).encode())
+                with self.assertRaisesRegex(ValueError, "模型评估引用了未知证据"):
+                    evaluate({"count": 1, "profit": 7}, *settings())
             error = HTTPError(ARK_RESPONSES, 403, "provider error", {},
                               BytesIO(b'{"error":{"code":"ModelNotOpen","message":"hidden-request-evidence"}}'))
             with patch("site_evaluation.urlopen", side_effect=error):

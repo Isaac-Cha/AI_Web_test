@@ -50,13 +50,14 @@ def evidence(report):
     return values
 
 
-def schema():
+def schema(evidence_keys):
     string = {"type": "string"}
+    references = {"type": "array", "items": {"type": "string", "enum": sorted(evidence_keys)}}
     scores = {"type": "object", "properties": {
         key: {"anyOf": [{"type": "integer"}, {"type": "null"}]} for key in LIMITS
     }, "required": list(LIMITS), "additionalProperties": False}
     properties = dict(scores=scores, thesis=string, strengths=string, weaknesses=string,
-                      conclusion=string, coverage=string, references={"type": "array", "items": string})
+                      conclusion=string, coverage=string, references=references)
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
@@ -89,13 +90,15 @@ class EvaluationProviderError(RuntimeError):
 
 def evaluate(data, api_key, model, endpoint=OPENAI_RESPONSES):
     prompt = (
-        "用中文评价一份历史观摩账号报告。只引用输入证据键。盈利表现满分45、尾部风险35、规则与执行20。"
+        "用中文评价一份历史观摩账号报告。references 至少填写一个实际使用的输入 JSON 一级字段名。"
+        "逐字使用原字段名，不填写中文名称、字段值、子字段或路径。"
+        "盈利表现满分45、尾部风险35、规则与执行20。"
         "数据覆盖独立说明，不占分，不扣分。关键证据不足时对应评分返回null。"
         "区分观察到的行为和对策略逻辑的推断，覆盖不足时勿推断真实最大浮亏。"
         "给出策略原理、优缺点、执行条件和结论，勿补造数值。"
     )
     payload = dict(model=model, instructions=prompt, input=json.dumps(data, ensure_ascii=False),
-                   text={"format": {"type": "json_schema", "name": "observer_review", "strict": True, "schema": schema()}},
+                   text={"format": {"type": "json_schema", "name": "observer_review", "strict": True, "schema": schema(data)}},
                    store=False, max_output_tokens=2800)
     if endpoint == ARK_RESPONSES:
         payload["thinking"] = {"type": "disabled"}
