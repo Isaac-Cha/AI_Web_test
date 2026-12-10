@@ -102,6 +102,7 @@ def release_router(prefix, path):
     root = path.resolve()
     grant_file = root / ".quote-release-access.json"
     updating = asyncio.Lock()
+    receiving = set()
 
     def authorize(request):
         token = request.headers.get("authorization", "")
@@ -127,18 +128,29 @@ def release_router(prefix, path):
         scratch.write_text(json.dumps(dict(state=state, **details)), encoding="utf-8")
         scratch.replace(stage / "state.json")
 
+    def layout(stage):
+        path = stage / "layout.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+    def progress(stage, plan):
+        if not plan:
+            upload = stage / "archive"
+            return {"bytes": upload.stat().st_size if upload.exists() else 0}
+        parts = sorted(int(p.name) for p in (stage / "parts").iterdir() if p.name.isdigit())
+        received = sum(min(plan["block"], plan["size"] - plan["prefix"] - i * plan["block"]) for i in parts)
+        return {"bytes": plan["prefix"] + received, "plan": plan, "parts": parts}
+
     @route.get("")
     async def status(request: Request):
         stage = authorize(request)
-        upload = stage / "archive"
-        return {**receipt(stage), "bytes": upload.stat().st_size if upload.exists() else 0,
+        return {**receipt(stage), **progress(stage, layout(stage)),
                 "disk_free": shutil.disk_usage(root).free}
 
     @route.put("/chunk/{offset}")
     async def chunk(offset: int, request: Request):
         stage = authorize(request)
         async with updating:
-            if receipt(stage)["state"] != "staging":
+            if receipt(stage)["state"] != "staging" or layout(stage):
                 raise HTTPException(409, "报价包正在校验或已发布")
             content_length = request.headers.get("content-length", "")
             if not re.fullmatch(r"[0-9]{1,8}", content_length) or not 0 < int(content_length) <= CHUNK:
@@ -164,6 +176,68 @@ def release_router(prefix, path):
                     stream.truncate(actual)
                     raise
             return {"bytes": actual + count}
+
+    @route.post("/layout/{size}/{block}")
+    async def reserve(size: int, block: int, request: Request):
+        stage = authorize(request)
+        async with updating:
+            if receipt(stage)["state"] != "staging":
+                raise HTTPException(409)
+            existing = layout(stage)
+            if existing:
+                if (existing["size"], existing["block"]) != (size, block):
+                    raise HTTPException(409)
+                return existing
+            count = progress(stage, None)["bytes"]
+            if not count <= size <= MAX_ARCHIVE or not 1024 * 1024 <= block <= CHUNK:
+                raise HTTPException(422)
+            if shutil.disk_usage(root).free < 2 * size - count + 350_000_000:
+                raise HTTPException(507)
+            plan = {"prefix": count, "size": size, "block": block, "count": (size - count + block - 1) // block}
+            (stage / "parts").mkdir(exist_ok=True)
+            (stage / "layout.json").write_text(json.dumps(plan), encoding="utf-8")
+            return plan
+
+    @route.put("/part/{index}")
+    async def part(index: int, request: Request):
+        stage = authorize(request)
+        plan = layout(stage)
+        if not plan or not 0 <= index < plan["count"] or receipt(stage)["state"] != "staging":
+            raise HTTPException(409)
+        start = plan["prefix"] + index * plan["block"]
+        length = min(plan["block"], plan["size"] - start)
+        if request.headers.get("content-length") != str(length):
+            raise HTTPException(422, "报价分块长度不符")
+        marker = stage / "parts" / str(index)
+        if marker.exists():
+            return {"part": index}
+        key = stage, index
+        if key in receiving:
+            raise HTTPException(409)
+        receiving.add(key)
+        try:
+            position = start
+            fd = os.open(stage / "archive", os.O_CREAT | os.O_WRONLY, 0o600)
+            try:
+                os.lseek(fd, start, os.SEEK_SET)
+                async for data in request.stream():
+                    if position + len(data) > start + length:
+                        raise HTTPException(400, "报价分块长度不符")
+                    buffer = memoryview(data)
+                    while buffer:
+                        written = os.write(fd, buffer)
+                        if not written:
+                            raise IOError("报价分块无法写入")
+                        position += written
+                        buffer = buffer[written:]
+            finally:
+                os.close(fd)
+            if position != start + length:
+                raise HTTPException(400, "报价分块传输不完整")
+            marker.touch()
+        finally:
+            receiving.discard(key)
+        return {"part": index}
 
     def activate(stage, digest):
         archive = stage / "archive"
@@ -198,6 +272,9 @@ def release_router(prefix, path):
                 return {"state": state}
             if not (stage / "archive").is_file():
                 raise HTTPException(409, "请先上传报价包")
+            plan = layout(stage)
+            if plan and progress(stage, plan)["bytes"] != plan["size"]:
+                raise HTTPException(409, "报价包仍有分块尚未上传")
             if shutil.disk_usage(root).free < (stage / "archive").stat().st_size + 350_000_000:
                 raise HTTPException(507, "服务器剩余空间不足以保留发布前后的报价文件")
             record(stage, "installing")
