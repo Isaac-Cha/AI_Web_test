@@ -1,0 +1,5 @@
+observer_key_present=True
+observer_model=gpt-4.1-mini
+provider_http=403
+provider_error_code=unsupported_country_region_territory
+provider_error_type=request_forbidden
