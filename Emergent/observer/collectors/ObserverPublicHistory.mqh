@@ -1,5 +1,5 @@
 ﻿#define PUBLIC_FORMAT "observer-public-history-v5"
-#define PROBE_VERSION 110
+#define PROBE_VERSION 111
 
 input string WebsiteBindingCode = "";
 input string WebsiteUploadUrl = "https://www.cg-fintech.com/api/observer/ingest";
@@ -43,14 +43,44 @@ string CashKind(int type, string comment, double amount)
    return "unknown";
 }
 
+bool DemoServerSuffix(string server)
+{
+   StringTrimLeft(server);
+   StringTrimRight(server);
+   int end = StringLen(server);
+   while(end > 0)
+   {
+      ushort digit = StringGetCharacter(server, end - 1);
+      if(digit < '0' || digit > '9') break;
+      end--;
+   }
+   if(end < StringLen(server))
+      while(end > 0)
+      {
+         ushort separator = StringGetCharacter(server, end - 1);
+         if(separator != ' ' && separator != '\t' && separator != '.' && separator != '_' && separator != '-') break;
+         end--;
+      }
+   if(end < 4) return false;
+   string suffix = StringSubstr(server, end - 4, 4);
+   StringToLower(suffix);
+   if(suffix != "demo") return false;
+   if(end == 4) return true;
+   ushort before = StringGetCharacter(server, end - 5);
+   bool lowerOrDigit = (before >= 'a' && before <= 'z') || (before >= '0' && before <= '9');
+   bool upper = before >= 'A' && before <= 'Z';
+   return (!lowerOrDigit && !upper) || (lowerOrDigit && StringGetCharacter(server, end - 4) == 'D');
+}
+
 string ConnectedAccountMode()
 {
    if(!TerminalInfoInteger(TERMINAL_CONNECTED) || AccountInfoInteger(ACCOUNT_LOGIN) <= 0)
       return "";
    long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
-   if(mode == ACCOUNT_TRADE_MODE_DEMO) return "demo";
+   if(mode == ACCOUNT_TRADE_MODE_DEMO || DemoServerSuffix(AccountInfoString(ACCOUNT_SERVER))) return "demo";
    if(mode == ACCOUNT_TRADE_MODE_REAL) return "real";
-   return "";
+   if(mode == ACCOUNT_TRADE_MODE_CONTEST) return "contest";
+   return "unknown";
 }
 
 void Status(string value)
@@ -307,7 +337,8 @@ int OnInit()
    Button("positions", "仅导出当前持仓与余额", 220, C'45,80,98');
    Button("version", "检查探针更新", 266, C'45,80,98');
    string accountMode = ConnectedAccountMode();
-   string status = accountMode == "real" ? "实盘账号已就绪" : accountMode == "demo" ? "模拟账号已就绪" : "请先连接实盘或模拟账号";
+   string status = accountMode == "real" ? "实盘账号已就绪" : accountMode == "demo" ? "模拟账号已就绪" :
+                   accountMode == "" ? "请先连接交易账号" : "交易账号已就绪";
    Label("status", status, 312, 10);
    Label("quote_time", "", 334, 8);
    Label("release", "探针 v" + VersionText(PROBE_VERSION), 354, 8);

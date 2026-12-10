@@ -15,7 +15,8 @@ SNAPSHOT_FORMAT = "observer-public-history-v2"
 SPREAD_FORMAT = "observer-public-history-v3"
 POSITIONS_FORMAT = "observer-public-history-v4"
 CASH_COMMENT_FORMAT = "observer-public-history-v5"
-ACCOUNT_TYPES = {"demo": "模拟", "real": "实盘"}
+ACCOUNT_TYPES = {"demo": "模拟", "real": "实盘", "contest": "模拟"}
+DEMO_SUFFIX = re.compile(r"demo(?:[\s._-]*[0-9]+)?\Z", re.IGNORECASE | re.ASCII)
 FIELDS = ("kind", "ticket", "position", "symbol", "side", "opened", "closed", "lots", "entry", "exit",
           "profit", "commission", "swap", "fee", "magic", "origin", "cash_kind", "amount", "deal_type",
           "deal_entry", "reason")
@@ -25,13 +26,22 @@ class InitialAccountUnavailable(ValueError):
     pass
 
 
-def initial_account(db, identity, account_type):
+def demo_server(server):
+    match = DEMO_SUFFIX.search(server.strip())
+    if not match or not match.start():
+        return bool(match)
+    before = match.string[match.start() - 1]
+    return not before.isascii() or not before.isalnum() or (
+        match.group().startswith("D") and (before.islower() or before.isdigit())
+    )
+
+
+def initial_account(db, identity):
     platform, server, login, currency = identity
-    candidates = db.execute("""SELECT id,server,account_type FROM accounts
+    candidates = db.execute("""SELECT id,server FROM accounts
                                WHERE platform=? AND login=?""", (platform, login))
-    matches = [row["id"] for row in candidates if server_key(row["server"]) == server_key(server)
-               and row["account_type"] in (None, "", account_type)]
-    label = f"{platform} {server} {login}（{currency}，{account_type}）"
+    matches = [row["id"] for row in candidates if server_key(row["server"]) == server_key(server)]
+    label = f"{platform} {server} {login}（{currency}）"
     if not matches:
         raise InitialAccountUnavailable(f"等待工作台添加或核对账号 {label}")
     if len(matches) > 1:
@@ -70,8 +80,8 @@ def read_bundle(body):
         mode, action = mode.strip().lower(), action.strip().lower()
         has_positions = version in (POSITIONS_FORMAT, CASH_COMMENT_FORMAT)
         actions = ("initial", "update", "positions") if has_positions else ("initial", "update")
-        if platform not in ("MT4", "MT5") or mode not in ACCOUNT_TYPES or action not in actions:
-            raise ValueError("请选择互联网版探针导出的模拟或实盘账号历史")
+        if platform not in ("MT4", "MT5") or action not in actions:
+            raise ValueError("请选择互联网版探针导出的账号历史")
         if not server or not login or not currency:
             raise ValueError("导出包缺少服务器、账号或币种")
         generated = time_key(generated)
@@ -103,7 +113,8 @@ def read_bundle(body):
     if has_positions:
         snapshot["positions"] = [record for record in records if record["kind"] == "position"]
         records = [record for record in records if record["kind"] != "position"]
-    return (platform, server, login, currency), ACCOUNT_TYPES[mode], action, generated, records, snapshot
+    account_type = "模拟" if demo_server(server) else ACCOUNT_TYPES.get(mode)
+    return (platform, server, login, currency), account_type, action, generated, records, snapshot
 
 
 def store_positions(db, account, generated, snapshot):
@@ -206,21 +217,21 @@ def import_public_history(db, account, data, *, resolve_account=None):
         if resolve_account:
             account = resolve_account(db, identity, account_type, action)
         elif automatic:
-            account = initial_account(db, identity, account_type)
+            account = initial_account(db, identity)
         record = db.execute("SELECT platform,server,login,currency,account_type FROM accounts WHERE id=?", (account,)).fetchone()
         if record is None:
             raise ValueError("请选择要导入的观摩账号")
-        fields = ("平台", "服务器", "账号", "币种", "账号类型")
+        fields = ("平台", "服务器", "账号", "币种")
         actual = (record["platform"].strip().upper(), server_key(record["server"]), record["login"].strip(),
-                  record["currency"].strip().upper(), record["account_type"] or account_type)
-        expected = (identity[0], server_key(identity[1]), identity[2], identity[3], account_type)
+                  record["currency"].strip().upper())
+        expected = (identity[0], server_key(identity[1]), identity[2], identity[3])
         sync_currency = (actual[3] != expected[3] and action == "initial"
-                         and actual[:3] == expected[:3] and actual[4] == expected[4]
+                         and actual[:3] == expected[:3]
                          and can_replace_symbol_currency(db, account, actual[3], expected[3], records))
         if sync_currency:
-            actual = (*actual[:3], expected[3], actual[4])
+            actual = (*actual[:3], expected[3])
         mismatches = [f"{field}（工作台「{local or '未填写'}」，导出包「{exported}」）"
-                      for field, local, exported, a, b in zip(fields, record, (*identity, account_type), actual, expected) if a != b]
+                      for field, local, exported, a, b in zip(fields, record, identity, actual, expected) if a != b]
         if mismatches:
             error = InitialAccountUnavailable if automatic else ValueError
             raise error("导出包与所选账号以下字段不匹配：" + "；".join(mismatches))
@@ -242,7 +253,8 @@ def import_public_history(db, account, data, *, resolve_account=None):
             sync_exported_server(db, account, identity[0], identity[2], identity[1])
         if sync_currency:
             db.execute("UPDATE accounts SET currency=? WHERE id=?", (identity[3], account))
-        if not record["account_type"]:
+        if account_type and (not record["account_type"] or (resolve_account and
+                             record["account_type"] == "实盘" and demo_server(identity[1]))):
             db.execute("UPDATE accounts SET account_type=? WHERE id=?", (account_type, account))
         if duplicate:
             return {"trades": 0, "cash": 0, "unmatched_deals": 0, "snapshots": 0}

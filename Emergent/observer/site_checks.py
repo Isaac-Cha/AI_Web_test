@@ -5,6 +5,8 @@ import csv
 from io import BytesIO, StringIO
 import json
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -23,10 +25,11 @@ from site_server import PREFIX, create_app
 ORIGIN = "http://testserver"
 
 
-def bundle(login="123", action="initial", day="2026-12-01", ticket="10", platform="MT4", mt5_records=None):
+def bundle(login="123", action="initial", day="2026-12-01", ticket="10", platform="MT4", mt5_records=None,
+           server="Example-Live", mode="real"):
     source = StringIO(newline="")
     writer = csv.writer(source, delimiter=";")
-    writer.writerow((CASH_COMMENT_FORMAT, platform, "Example-Live", login, "USD", "real", action,
+    writer.writerow((CASH_COMMENT_FORMAT, platform, server, login, "USD", mode, action,
                      day + " 21:00", day + " 21:00", "1100", "1100", "0", "0", "0", "",
                      "", "", "", "", ""))
     fields = FIELDS + ("comment",)
@@ -123,8 +126,8 @@ class SiteChecks(unittest.TestCase):
     def test_probe_release_and_uploader_contact_visibility(self):
         latest = self.client.get(PREFIX + "/probe/versions").json()
         for platform in ("mt4", "mt5"):
-            self.assertEqual(latest[platform], {"version": "1.10", "available": True})
-            self.assertEqual(self.client.get(PREFIX + f"/probe/{platform}/version").text, "110")
+            self.assertEqual(latest[platform], {"version": "1.11", "available": True})
+            self.assertEqual(self.client.get(PREFIX + f"/probe/{platform}/version").text, "111")
             probe = self.client.get(PREFIX + f"/probe/{platform}")
             self.assertEqual(probe.status_code, 200)
             self.assertGreater(len(probe.content), 1024)
@@ -215,25 +218,45 @@ class SiteChecks(unittest.TestCase):
             admin_headers = {"x-admin-token": "isolated-admin-test", "Content-Type": "application/octet-stream"}
             probes = PREFIX + "/probe"
             admin = PREFIX + "/admin/probes"
-            upload = admin + "/mt4?version=1.11"
+            upload = admin + "/mt4?version=1.12"
             mt4 = client.get(probes + "/mt4").content
             mt5 = client.get(probes + "/mt5").content
             self.assertEqual(client.post(upload, content=mt4).status_code, 401)
             self.assertEqual(client.post(upload, content=mt4, headers={**admin_headers, "Origin": "https://elsewhere.example"}).status_code, 403)
             self.assertEqual(client.post(upload, content=mt5, headers=admin_headers).status_code, 422)
-            self.assertEqual(client.post(admin + "/mt4?version=1.10", content=mt4, headers=admin_headers).status_code, 409)
+            self.assertEqual(client.post(admin + "/mt4?version=1.11", content=mt4, headers=admin_headers).status_code, 409)
             added = client.post(upload, content=mt4, headers=admin_headers)
             self.assertEqual(added.status_code, 200, added.text)
-            self.assertEqual(added.json()["version"], "1.11")
+            self.assertEqual(added.json()["version"], "1.12")
             self.assertEqual(client.post(upload, content=mt4, headers=admin_headers).status_code, 200)
             self.assertEqual(client.post(upload, content=mt4 + b"x", headers=admin_headers).status_code, 409)
-            self.assertEqual(client.get(probes + "/mt4/version").text, "111")
-            self.assertEqual(client.get(probes + "/mt5/version").text, "110")
+            self.assertEqual(client.get(probes + "/mt4/version").text, "112")
+            self.assertEqual(client.get(probes + "/mt5/version").text, "111")
             self.assertEqual(client.get(probes + "/mt4").content, mt4)
             self.assertEqual(len(client.get(admin, headers=admin_headers).json()["mt4"]["history"]), 1)
         with TestClient(create_app(self.directory, ORIGIN)) as reloaded:
-            self.assertEqual(reloaded.get(probes + "/mt4/version").text, "111")
+            self.assertEqual(reloaded.get(probes + "/mt4/version").text, "112")
             self.assertEqual(reloaded.get(admin).status_code, 503)
+
+    def test_numbered_demo_server_imports_legacy_real_and_unknown_modes(self):
+        self.assertEqual(self.register(self.client, "one@example.com").status_code, 200)
+        code = self.client.post(PREFIX + "/pairing").json()["code"]
+        server = "TradeMaxGlobal-Demo-2"
+        response = self.upload(code, bundle(server=server, mode="real"))
+        self.assertEqual(response.status_code, 200, response.text)
+        own = self.wait_for("/accounts/1/report", lambda item: (item["calculation"] or {}).get("state") == "done")
+        self.assertEqual(own["report"]["account"]["account_type"], "模拟")
+        with closing(sqlite3.connect(next(Path(self.directory).glob("owner-*.sqlite3")))) as db, db:
+            db.execute("UPDATE accounts SET account_type='实盘' WHERE id=1")
+        invalid = self.upload(code, bundle(action="update", day="2026-12-02", ticket="12",
+                                           server="TradeMaxGlobal-Demo-3", mode="unknown"))
+        self.assertEqual(invalid.status_code, 422)
+        self.assertIn("服务器", invalid.json()["detail"])
+        result = self.upload(code, bundle(action="update", day="2026-12-02", ticket="12",
+                                          server=server, mode="unknown"))
+        self.assertEqual(result.status_code, 200, result.text)
+        own = self.wait_for("/accounts/1/report", lambda item: (item["calculation"] or {}).get("state") == "done")
+        self.assertEqual((own["report"]["account"]["account_type"], own["report"]["summary"]["count"]), ("模拟", 2))
 
     def test_import_reports_and_review_are_independent_and_owned(self):
         self.assertEqual(self.client.get(PREFIX + "/accounts").status_code, 401)
