@@ -2,10 +2,15 @@
 
 import json
 import os
+import re
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
 RUBRIC = "v2"
+OPENAI_RESPONSES = "https://api.openai.com/v1/responses"
+ARK_RESPONSES = "https://ark.cn-beijing.volces.com/api/v3/responses"
+SEED_MODEL = "doubao-seed-2-0-lite-260428"
 LIMITS = {"profitability": 45, "tail_risk": 35, "execution": 20}
 METRICS = (
     "count", "trade_days", "profit", "factor", "win_rate", "payoff", "trade_loss",
@@ -48,7 +53,7 @@ def evidence(report):
 def schema():
     string = {"type": "string"}
     scores = {"type": "object", "properties": {
-        key: {"type": ["integer", "null"]} for key in LIMITS
+        key: {"anyOf": [{"type": "integer"}, {"type": "null"}]} for key in LIMITS
     }, "required": list(LIMITS), "additionalProperties": False}
     properties = dict(scores=scores, thesis=string, strengths=string, weaknesses=string,
                       conclusion=string, coverage=string, references={"type": "array", "items": string})
@@ -70,7 +75,19 @@ def validate(result, data):
     return result
 
 
-def evaluate(data, api_key, model):
+class EvaluationProviderError(RuntimeError):
+    def __init__(self, error):
+        self.status_code = error.code
+        try:
+            with error:
+                code = (json.loads(error.read(8192)).get("error") or {}).get("code")
+        except (ValueError, AttributeError):
+            code = None
+        self.provider_code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,79}", code) else None
+        super().__init__(f"HTTP {self.status_code}" + (f" {self.provider_code}" if self.provider_code else ""))
+
+
+def evaluate(data, api_key, model, endpoint=OPENAI_RESPONSES):
     prompt = (
         "用中文评价一份历史观摩账号报告。只引用输入证据键。盈利表现满分45、尾部风险35、规则与执行20。"
         "数据覆盖独立说明，不占分，不扣分。关键证据不足时对应评分返回null。"
@@ -80,10 +97,15 @@ def evaluate(data, api_key, model):
     payload = dict(model=model, instructions=prompt, input=json.dumps(data, ensure_ascii=False),
                    text={"format": {"type": "json_schema", "name": "observer_review", "strict": True, "schema": schema()}},
                    store=False, max_output_tokens=2800)
-    request = Request("https://api.openai.com/v1/responses", data=json.dumps(payload).encode(),
+    if endpoint == ARK_RESPONSES:
+        payload["thinking"] = {"type": "disabled"}
+    request = Request(endpoint, data=json.dumps(payload).encode(),
                       headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"})
-    with urlopen(request, timeout=60) as response:
-        answer = json.load(response)
+    try:
+        with urlopen(request, timeout=60) as response:
+            answer = json.load(response)
+    except HTTPError as error:
+        raise EvaluationProviderError(error) from None
     if answer.get("status") != "completed":
         raise ValueError("模型未完成评估")
     output = [part["text"] for item in answer.get("output", []) for part in item.get("content", [])
@@ -92,4 +114,7 @@ def evaluate(data, api_key, model):
 
 
 def settings():
-    return os.getenv("OPENAI_API_KEY", "").strip(), os.getenv("OBSERVER_OPENAI_MODEL", "").strip()
+    if seed_key := os.getenv("OBSERVER_SEED_API_KEY", "").strip():
+        model = os.getenv("OBSERVER_SEED_MODEL", "").strip() or SEED_MODEL
+        return seed_key, model, ARK_RESPONSES
+    return os.getenv("OPENAI_API_KEY", "").strip(), os.getenv("OBSERVER_OPENAI_MODEL", "").strip(), OPENAI_RESPONSES

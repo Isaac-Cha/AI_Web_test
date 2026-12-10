@@ -9,15 +9,15 @@
     python -m pip install -r requirements.txt
     python -m uvicorn site_server:app --host 127.0.0.1 --port 8787 --workers 1
 
-通过进程服务配置以下变量。统计可以在无 GPT 配置的情况下运行。
+通过进程服务配置以下变量。统计可以在无模型配置的情况下运行。
 
 - OBSERVER_SITE_DATA 指向专用、持久化的数据目录。为每个网站用户创建独立 SQLite 文件。发布时保留此目录并安排备份。管理员本地工作台数据库留在原有环境。
 - OBSERVER_SITE_ORIGIN 为网站 HTTPS 地址。可用逗号登记多个合法来源，第一项是探针的首选来源。探针默认上传到 https://www.cg-fintech.com/api/observer/ingest。
-- OPENAI_API_KEY 和 OBSERVER_OPENAI_MODEL 启用用户点击评估后的 OpenAI 调用。
+- OBSERVER_SEED_API_KEY 启用火山方舟评估。OBSERVER_SEED_MODEL 默认为 doubao-seed-2-0-lite-260428。未配置方舟时，可通过 OPENAI_API_KEY 和 OBSERVER_OPENAI_MODEL 启用 OpenAI 评估。评估仅由用户点击触发。
 - OBSERVER_DAILY_REVIEWS_PER_USER 和 OBSERVER_DAILY_REVIEWS_TOTAL 默认分别为 5 和 100。
 - OBSERVER_QUOTE_PROFILE 是可选的 JSON 路径，指向已校准的报价库映射。报价库放在 OBSERVER_SITE_DATA 目录内，与 owner-N.sqlite3 文件同目录，探针上传端无历史 Tick 入口。映射每项需要 platform、server、symbol、dataset、quote_account、quote_symbol、offset_ms。offset_ms 需用订单服务器时间对照行情实测，不能跨券商套用。服务每分钟检查已配置行情库的版本，变化后自动重算相关账号。没有覆盖时，数据库保存缺失状态并继续发布其余统计。
 
-首次部署 GPT 评估时，把项目的 OpenAI API 密钥保存为 GitHub Actions Secret `OBSERVER_OPENAI_API_KEY`，然后启动观摩后端部署。工作流也识别仓库已有的 `OPENAI_API_KEY` Secret。服务器保留现有非空密钥和模型。缺少模型时使用 `gpt-4.1-mini`。服务器上的已有密钥可通过管理员直接配置 `/opt/emergent/observer-api.env` 并重启 `observer-api`。
+官网把火山方舟 API Key 保存为 GitHub Actions Secret `OBSERVER_SEED_API_KEY`，然后启动观摩后端部署。服务器保留现有非空密钥和模型。OpenAI 部署仍识别 `OBSERVER_OPENAI_API_KEY` 或 `OPENAI_API_KEY` Secret。服务器上的已有密钥可通过管理员直接配置 `/opt/emergent/observer-api.env` 并重启 `observer-api`。
 
 主站 HTTPS 代理对 /api/observer/ 使用下列独立路由。保留后端完整 URI，下载和上传使用同一个模块入口。服务端口 8787 仅绑定回环地址。
 

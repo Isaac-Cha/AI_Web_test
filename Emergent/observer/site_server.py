@@ -24,7 +24,7 @@ from public_history import import_public_history
 from report_jobs import PERIODS, ReplacedJob, calculate, claim, enqueue_report, report_job
 from risk import reference_revisions
 from site_admin import admin_router, curated_entries, management_key
-from site_evaluation import RUBRIC, evaluate, evidence, settings
+from site_evaluation import RUBRIC, EvaluationProviderError, evaluate, evidence, settings
 from site_public import account_list_fields, clean_assessment, public_entry, published_list_fields
 from statistics_images import image_type
 from storage import connect, find_matching_account, upsert_account
@@ -239,7 +239,13 @@ class BackgroundJobs:
             values = row["account"], row["signature"]
             db.execute("UPDATE site_evaluations SET state='running' WHERE account=? AND signature=?", values)
         try:
-            result = evaluate(json.loads(row["inputs"]), *settings())
+            configuration = settings()
+            if not all(configuration) or row["signature"].rsplit(":", 1)[-1] != configuration[1]:
+                raise ValueError("评估配置已更新，请重新生成")
+            result = evaluate(json.loads(row["inputs"]), *configuration)
+        except EvaluationProviderError as error:
+            LOG.warning("Observer evaluation provider rejected request (%s)", error)
+            state, result = "failed", json.dumps(dict(status=error.status_code, code=error.provider_code))
         except Exception as error:
             LOG.warning("Observer evaluation failed (%s)", type(error).__name__)
             state, result = "failed", None
@@ -691,8 +697,12 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
             current = signature(saved)
             row = db.execute("""SELECT signature,state,result FROM site_evaluations WHERE account=?
                                 ORDER BY (signature=?) DESC, created DESC LIMIT 1""", (account, current)).fetchone()
+            if not row:
+                return {"state": None}
+            result = json.loads(row["result"]) if row["result"] else None
+            failed = row["state"] == "failed"
             return {"state": row["state"], "stale": row["signature"] != current,
-                    "result": json.loads(row["result"]) if row["result"] else None} if row else {"state": None}
+                    "result": None if failed else result, "provider_error": result if failed else None}
 
     @app.post(PREFIX + "/accounts/{account}/evaluation")
     def request_evaluation(account: int, request: Request):

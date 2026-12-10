@@ -191,17 +191,22 @@ has_env_value() {
     END { exit !(length(value) && value != "\"\"" && value != "\047\047") }
   ' "$ENV_FILE"
 }
+if ! has_env_value OBSERVER_SEED_API_KEY && [ -n "${OBSERVER_DEPLOY_SEED_API_KEY:-}" ]; then
+  printf '\nOBSERVER_SEED_API_KEY=%s\n' "$OBSERVER_DEPLOY_SEED_API_KEY" >> "$ENV_FILE"
+fi
 if ! has_env_value OPENAI_API_KEY && [ -n "${OBSERVER_DEPLOY_OPENAI_API_KEY:-}" ]; then
   printf '\nOPENAI_API_KEY=%s\n' "$OBSERVER_DEPLOY_OPENAI_API_KEY" >> "$ENV_FILE"
 fi
-unset OBSERVER_DEPLOY_OPENAI_API_KEY
-if has_env_value OPENAI_API_KEY; then
+unset OBSERVER_DEPLOY_OPENAI_API_KEY OBSERVER_DEPLOY_SEED_API_KEY
+if has_env_value OBSERVER_SEED_API_KEY; then
+  echo "已启用豆包 Seed 评估"
+elif has_env_value OPENAI_API_KEY; then
   if ! has_env_value OBSERVER_OPENAI_MODEL; then
     printf '\nOBSERVER_OPENAI_MODEL=gpt-4.1-mini\n' >> "$ENV_FILE"
   fi
   echo "已配置观摩 GPT 评估所需的环境变量"
 else
-  echo "缺少 OpenAI API 密钥，观摩统计照常运行"
+  echo "缺少模型 API 密钥，观摩统计照常运行"
 fi
 
 # 复用内容后端的管理员凭据：仅在观摩环境文件缺少或为空时写入。

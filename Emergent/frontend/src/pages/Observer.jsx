@@ -588,7 +588,7 @@ export default function Observer() {
           </div>
           {!isPublic && <p className="text-sm text-slate-300" role="status">
             {review?.state === "failed" ? "评估未完成，可重新生成。" : evalBusy ? "正在生成评估…" :
-              review?.stale ? "此评估基于上一版统计。" : review?.result ? "" : "点击后使用匿名化统计证据生成 GPT 评估。"}
+              review?.stale ? "此评估基于上一版统计或模型。" : review?.result ? "" : "点击后使用匿名化统计证据生成 AI 评估。"}
           </p>}
           <Assessment result={isPublic ? detail?.review : review?.result} />
         </section>} />}

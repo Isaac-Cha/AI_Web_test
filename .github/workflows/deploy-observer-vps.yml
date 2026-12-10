@@ -47,11 +47,16 @@ jobs:
       - name: Deploy observer API over SSH
         env:
           OBSERVER_DEPLOY_OPENAI_API_KEY: ${{ secrets.OBSERVER_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
+          OBSERVER_DEPLOY_SEED_API_KEY: ${{ secrets.OBSERVER_SEED_API_KEY }}
         run: |
           set -euo pipefail
           if [ -n "$OBSERVER_DEPLOY_OPENAI_API_KEY" ] && [[ ! "$OBSERVER_DEPLOY_OPENAI_API_KEY" =~ ^sk-[a-zA-Z0-9_-]+$ ]]; then
             echo 'The observer OpenAI secret does not match the expected API key format; keeping the server configuration.' >&2
             OBSERVER_DEPLOY_OPENAI_API_KEY=''
+          fi
+          if [ -n "$OBSERVER_DEPLOY_SEED_API_KEY" ] && [[ ! "$OBSERVER_DEPLOY_SEED_API_KEY" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+            echo 'The observer Seed secret does not match the expected API key format; keeping the server configuration.' >&2
+            OBSERVER_DEPLOY_SEED_API_KEY=''
           fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq sshpass
@@ -59,8 +64,9 @@ jobs:
           set +e
           {
             printf 'OBSERVER_DEPLOY_OPENAI_API_KEY=%s\n' "$OBSERVER_DEPLOY_OPENAI_API_KEY"
+            printf 'OBSERVER_DEPLOY_SEED_API_KEY=%s\n' "$OBSERVER_DEPLOY_SEED_API_KEY"
             cat Emergent/observer/deploy/observer-deploy.sh
-          } | env -u OBSERVER_DEPLOY_OPENAI_API_KEY sshpass -p "$VPS_PASSWORD" ssh \
+          } | env -u OBSERVER_DEPLOY_OPENAI_API_KEY -u OBSERVER_DEPLOY_SEED_API_KEY sshpass -p "$VPS_PASSWORD" ssh \
               -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
               -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
               "bash -s -- '${{ github.ref_name }}'" > "$LOG" 2>&1

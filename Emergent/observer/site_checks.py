@@ -2,18 +2,21 @@
 
 import base64
 import csv
-from io import StringIO
+from io import BytesIO, StringIO
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from fastapi.testclient import TestClient
 
 from public_history import CASH_COMMENT_FORMAT, FIELDS
 from profit_curve import profit_curve_thumbnail
+from site_evaluation import ARK_RESPONSES, EvaluationProviderError, OPENAI_RESPONSES, SEED_MODEL, evaluate, settings
 from site_server import PREFIX, create_app
 
 
@@ -65,6 +68,31 @@ class SiteChecks(unittest.TestCase):
                 return data
             sleep(0.025)
         self.fail(f"Timed out waiting for {endpoint}")
+
+    def test_seed_evaluation_uses_its_own_endpoint_and_credential(self):
+        model_result = dict(scores={"profitability": 30, "tail_risk": None, "execution": 14}, thesis="观察结果",
+                            strengths="优势", weaknesses="限制", conclusion="结论", coverage="报价缺失", references=["count"])
+        answer = {"status": "completed", "output": [{"content": [{"type": "output_text", "text": json.dumps(model_result)}]}]}
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "openai-test", "OBSERVER_OPENAI_MODEL": "gpt-test"}, clear=True):
+            self.assertEqual(settings(), ("openai-test", "gpt-test", OPENAI_RESPONSES))
+            os.environ["OBSERVER_SEED_API_KEY"] = "seed-fixture"
+            self.assertEqual(settings(), ("seed-fixture", SEED_MODEL, ARK_RESPONSES))
+            with patch("site_evaluation.urlopen", return_value=BytesIO(json.dumps(answer).encode())) as send:
+                review = evaluate({"count": 1}, *settings())
+                request = send.call_args.args[0]
+                self.assertEqual(request.full_url, ARK_RESPONSES)
+                self.assertEqual(request.get_header("Authorization"), "Bearer seed-fixture")
+                body = json.loads(request.data)
+                self.assertEqual(body["model"], SEED_MODEL)
+                self.assertEqual(body["thinking"], {"type": "disabled"})
+                self.assertFalse(body["store"])
+                self.assertTrue(body["text"]["format"]["strict"])
+                self.assertIsNone(review["score"])
+            error = HTTPError(ARK_RESPONSES, 403, "provider error", {},
+                              BytesIO(b'{"error":{"code":"ModelNotOpen","message":"hidden-request-evidence"}}'))
+            with patch("site_evaluation.urlopen", side_effect=error):
+                with self.assertRaisesRegex(EvaluationProviderError, r"^HTTP 403 ModelNotOpen$"):
+                    evaluate({"count": 1}, *settings())
 
     def test_probe_release_and_uploader_contact_visibility(self):
         latest = self.client.get(PREFIX + "/probe/versions").json()
