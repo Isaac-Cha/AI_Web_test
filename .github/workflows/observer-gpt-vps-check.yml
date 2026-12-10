@@ -1,0 +1,91 @@
+name: Check observer OpenAI connection from production
+
+on:
+  push:
+    branches: [observer-gpt-vps-diagnostic]
+    paths: ['.github/workflows/observer-gpt-vps-check.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+      VPS_PORT: ${{ secrets.VPS_PORT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check the running service
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
+          sshpass -p "$VPS_PASSWORD" ssh \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+            -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -s' > "$RUNNER_TEMP/observer-gpt-check.txt" 2>&1 <<'REMOTE'
+          set -euo pipefail
+          observer_pid=$(systemctl show --property=MainPID --value observer-api)
+          /opt/emergent/observer-venv/bin/python - "$observer_pid" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+
+          def public_code(value):
+              return value if isinstance(value, str) and re.fullmatch('[a-z_]{1,80}', value) else 'unreported'
+
+          pid = int(sys.argv[1])
+          assert pid > 1, 'observer-api is not running'
+          entries = Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
+          config = dict(item.split(b'=', 1) for item in entries if b'=' in item)
+          key = config.get(b'OPENAI_API_KEY', b'').decode().strip()
+          model = config.get(b'OBSERVER_OPENAI_MODEL', b'').decode().strip()
+          print('observer_key_present=' + str(bool(key)))
+          print('observer_model=' + (model if re.fullmatch('[a-z0-9_.-]{1,80}', model) else 'unreported'))
+          if not key or not model:
+              raise SystemExit(0)
+          payload = json.dumps({'model':model, 'input':'Return OK.', 'max_output_tokens':32, 'store':False}).encode()
+          call = Request('https://api.openai.com/v1/responses', data=payload,
+                         headers={'Authorization':'Bearer ' + key,'Content-Type':'application/json'})
+          try:
+              with urlopen(call, timeout=20) as result:
+                  parsed = json.load(result)
+                  print('provider_http=' + str(result.status))
+                  print('provider_status=' + public_code(parsed.get('status')))
+          except HTTPError as error:
+              print('provider_http=' + str(error.code))
+              try:
+                  with error:
+                      details = json.loads(error.read(8192)).get('error') or {}
+                  print('provider_error_code=' + public_code(details.get('code')))
+                  print('provider_error_type=' + public_code(details.get('type')))
+              except (ValueError, AttributeError):
+                  print('provider_error_code=unreported')
+          except URLError as error:
+              print('provider_network_error=' + type(error.reason).__name__)
+          except TimeoutError:
+              print('provider_network_error=TimeoutError')
+          PY
+          REMOTE
+      - name: Save status-only results
+        if: always()
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin observer-deploy-report
+          git checkout -B observer-deploy-report origin/observer-deploy-report
+          mkdir -p docs/deploy-reports
+          result="docs/deploy-reports/observer-gpt-check-${GITHUB_RUN_ID}.txt"
+          grep -E '^(observer_(key_present|model)|provider_[a-z_]+)=[a-zA-Z0-9_.-]+$' \
+            "$RUNNER_TEMP/observer-gpt-check.txt" > "$result" || true
+          if [ ! -s "$result" ]; then printf 'diagnostic_status=unavailable\n' > "$result"; fi
+          cat "$result"
+          git add -- "$result"
+          git commit -m "chore: observer GPT connection status"
+          git push origin observer-deploy-report
