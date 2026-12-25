@@ -1,7 +1,8 @@
 name: Observer data disk migration
 
-# Phase 2a: mount the new data disk /dev/vdb1 at /srv/data with a UUID fstab entry.
-# Guarded read-only checks run first and abort on any mismatch. No formatting, no repartitioning.
+# Phase 2b: read-only inventory of persistent write paths, databases and service
+# definitions, to finalize the exact migration set onto /srv/data (/dev/vdb1).
+# Nothing is modified in this phase.
 
 on:
   push:
@@ -12,7 +13,7 @@ permissions:
   contents: write
 
 jobs:
-  mount:
+  inventory:
     runs-on: ubuntu-latest
     env:
       VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -21,7 +22,7 @@ jobs:
       VPS_PORT: ${{ secrets.VPS_PORT }}
     steps:
       - uses: actions/checkout@v4
-      - name: Mount /dev/vdb1 and write UUID fstab entry
+      - name: Read-only inventory of write paths
         shell: bash
         run: |
           set -uo pipefail
@@ -29,77 +30,60 @@ jobs:
           sudo apt-get install -y -qq sshpass
           sshpass -p "$VPS_PASSWORD" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o LogLevel=ERROR -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -s' \
-            > "$RUNNER_TEMP/mount.txt" 2>&1 <<'REMOTE'
+            > "$RUNNER_TEMP/inventory.txt" 2>&1 <<'REMOTE'
           set -uo pipefail
-          UUID_EXPECTED='6940f20b-9d5f-400c-8937-c3ee267a2cc6'
-          MOUNT_POINT='/srv/data'
-          fail() { echo "ABORT: $*"; exit 1; }
 
-          echo '== host =='
-          hostname; uptime
-          echo '== before lsblk =='
-          lsblk -f 2>/dev/null
-          echo '== before df =='
-          df -h
+          echo '== disk state =='
+          findmnt /srv/data || echo 'srv_data_not_mounted'
+          df -h / /srv/data
+          grep -E 'vdb1|srv/data' /proc/mounts || true
 
-          echo '== guard device =='
-          [ -b /dev/vdb1 ] || fail '/dev/vdb1 is not a block device'
-          vtype=$(blkid -s TYPE -o value /dev/vdb1 2>/dev/null || true)
-          vuuid=$(blkid -s UUID -o value /dev/vdb1 2>/dev/null || true)
-          echo "vdb1_type=$vtype"
-          echo "vdb1_uuid=$vuuid"
-          [ "$vtype" = 'ext4' ] || fail 'unexpected filesystem type on /dev/vdb1'
-          [ "$vuuid" = "$UUID_EXPECTED" ] || fail 'UUID mismatch on /dev/vdb1'
+          echo '== mongo =='
+          grep -nE 'dbPath|path:|systemLog|destination' /etc/mongod.conf 2>/dev/null || true
+          systemctl show -p FragmentPath mongod 2>/dev/null || true
+          du -sh /var/lib/mongo 2>/dev/null || echo 'no_/var/lib/mongo'
+          du -sh /www/server/mongodb 2>/dev/null || echo 'no_/www/server/mongodb'
+          find / -xdev -maxdepth 4 -type d -iname 'mongo*' 2>/dev/null | grep -v /proc
 
-          echo '== guard not mounted =='
-          if grep -q '^/dev/vdb1 ' /proc/mounts; then fail '/dev/vdb1 already mounted'; fi
-          if mountpoint -q "$MOUNT_POINT"; then fail "$MOUNT_POINT is already a mountpoint"; fi
+          echo '== unit show-thumb =='
+          systemctl cat show-thumb-api 2>/dev/null || echo 'no_show-thumb-api'
+          echo '== unit site_total =='
+          systemctl cat site_total 2>/dev/null || echo 'no_site_total'
+          du -sh /opt/show-thumb 2>/dev/null || echo 'no_/opt/show-thumb'
 
-          echo '== guard fstab =='
-          if grep -q "$UUID_EXPECTED" /etc/fstab; then fail 'UUID already present in fstab'; fi
-          if grep -qE "[[:space:]]$MOUNT_POINT[[:space:]]" /etc/fstab; then fail "$MOUNT_POINT already present in fstab"; fi
+          echo '== observer-data detail =='
+          ls -la /opt/emergent/observer-data
+          du -sh /opt/emergent/observer-data/* 2>/dev/null | sort -h
+          readlink -f /opt/emergent/observer-data/quote-library-current || true
 
-          echo '== filesystem check (read-only) =='
-          fsck -n /dev/vdb1 2>&1 | tail -8 || true
+          echo '== emergent code tree sizes =='
+          du -sh /opt/emergent/Emergent/* 2>/dev/null | sort -h
+          du -sh /opt/emergent/Emergent/Emergent/* 2>/dev/null | sort -h
 
-          echo '== mount =='
-          mkdir -p "$MOUNT_POINT"
-          if [ -n "$(ls -A "$MOUNT_POINT" 2>/dev/null)" ]; then fail "$MOUNT_POINT is not empty"; fi
-          mount /dev/vdb1 "$MOUNT_POINT" || fail 'mount failed'
-          mountpoint -q "$MOUNT_POINT" || fail 'mount not visible'
-          echo "entries_after_mount=$(ls -A "$MOUNT_POINT" | wc -l)"
-          ls -la "$MOUNT_POINT"
+          echo '== write-ish dirs under app + www =='
+          find /opt/emergent /www/wwwroot -xdev -maxdepth 5 -type d \
+            \( -iname 'upload*' -o -iname 'export*' -o -iname 'report*' \
+               -o -iname 'cache' -o -iname 'storage' -o -iname 'media' \
+               -o -iname 'backup*' -o -iname 'data' \) 2>/dev/null | head -60
 
-          echo '== fstab update =='
-          stamp=$(date +%Y%m%d%H%M%S)
-          cp -a /etc/fstab "/etc/fstab.bak.$stamp" || fail 'fstab backup failed'
-          printf 'UUID=%s %s ext4 defaults 0 2\n' "$UUID_EXPECTED" "$MOUNT_POINT" >> /etc/fstab
-          systemctl daemon-reload || fail 'daemon-reload failed'
-          mount -a || fail 'mount -a failed'
-          mountpoint -q "$MOUNT_POINT" || fail 'mount lost after mount -a'
+          echo '== sqlite/db files on root fs =='
+          find / -xdev \( -path /proc -o -path /sys -o -path /srv \) -prune -o \
+            -type f \( -name '*.sqlite3' -o -name '*.db' -o -name '*.sqlite' \) -print 2>/dev/null | head -60
 
-          echo '== after df =='
-          df -h
-          echo '== after findmnt =='
-          findmnt "$MOUNT_POINT"
-          echo '== fstab tail =='
-          tail -4 /etc/fstab
+          echo '== www sizes =='
+          du -sh /www/* 2>/dev/null | sort -h
+          du -sh /www/server/panel 2>/dev/null || true
+          du -sh /www/server/* 2>/dev/null | sort -h | tail -8
+          du -sh /www/wwwroot/* 2>/dev/null | sort -h
+          echo '-- /www/backup --'
+          ls -la /www/backup 2>/dev/null
 
-          echo '== selinux =='
-          getenforce 2>/dev/null || echo 'selinux_unknown'
-          echo '== new disk label =='
-          ls -ldZ "$MOUNT_POINT" 2>/dev/null || true
+          echo '== root big dirs (same fs) =='
+          du -x -h --max-depth=2 / 2>/dev/null | sort -h | tail -30
 
-          echo '== sizes for planning =='
-          du -sh /opt/emergent/observer-data /opt/emergent/Emergent /opt/emergent/observer-venv 2>/dev/null
-          du -sh /www/wwwroot/cg-fintech.com 2>/dev/null
-          du -sh /www/wwwlogs /www/backup /www/server/nginx/proxy_temp_dir 2>/dev/null
-          du -sh /www/wwwroot/cg-fintech.com/* 2>/dev/null | sort -h | tail -10
-          echo '== root top =='
-          du -x -h --max-depth=1 / 2>/dev/null | sort -h | tail -20
-          echo 'MOUNT_PHASE=ok'
+          echo 'INVENTORY_PHASE=ok'
           REMOTE
-      - name: Report mount status
+      - name: Report inventory
         if: always()
         shell: bash
         run: |
@@ -109,9 +93,9 @@ jobs:
           git fetch origin observer-deploy-report
           git checkout -B observer-deploy-report origin/observer-deploy-report
           mkdir -p docs/deploy-reports
-          result="docs/deploy-reports/observer-mount-${GITHUB_RUN_ID}.txt"
-          if [ -s "$RUNNER_TEMP/mount.txt" ]; then cp "$RUNNER_TEMP/mount.txt" "$result"; else printf 'mount_status=unavailable\n' > "$result"; fi
+          result="docs/deploy-reports/observer-writepaths-${GITHUB_RUN_ID}.txt"
+          if [ -s "$RUNNER_TEMP/inventory.txt" ]; then cp "$RUNNER_TEMP/inventory.txt" "$result"; else printf 'inventory_status=unavailable\n' > "$result"; fi
           cat "$result"
           git add -- "$result"
-          git commit -m 'chore: observer data disk mount status'
+          git commit -m 'chore: observer write-path inventory'
           git push origin observer-deploy-report
