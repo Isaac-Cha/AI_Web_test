@@ -1,0 +1,97 @@
+
+===== 1. 服务器环境体检 =====
+CentOS Stream release 8
+4.18.0-553.6.1.el8.x86_64
+nginx version: nginx/1.26.3
+python3.11 -> python 3.11.7 | sqlite 3.26.0
+has RETURNING: False | near "returning": syntax error | module: /usr/lib64/python3.11/sqlite3/__init__.py
+python3 -> python 3.6.8 | sqlite 3.26.0
+has RETURNING: False | near "returning": syntax error | module: /usr/lib64/python3.6/sqlite3/__init__.py
+git repo: 78a60a2
+
+===== 2. 选择 Python 解释器 =====
+python3.11 的 SQLite 不支持 RETURNING，稍后补 shim
+python3 版本低于 3.10，跳过
+没有原生可用的解释器，改用 python3.11 + pysqlite3 shim
+
+===== 3. 更新代码到 origin/main =====
+-rw-r--r-- 1 root root 850K Dec 25 21:28 /root/emergent-backups/observer-code-20261225-212823.tar.gz
+From https://github.com/Isaac-Cha/AI_Web_test
+   78a60a2..ad6648a  main                   -> origin/main
+   5e1d306..0699ca1  observer-deploy-report -> origin/observer-deploy-report
+HEAD is now at ad6648a Refresh observer quote analytics and public snapshot
+ad6648a Refresh observer quote analytics and public snapshot
+78a60a2 Import observer history independently of demo or real mode
+3b59265 Show all observer list metrics at every viewport size
+
+===== 4. 准备持久数据目录与公开快照 =====
+已备份并升级随站提供的公开快照：/opt/emergent/observer-data/public-catalog.json
+sha256: 19d5f70c6d1cb7dbef06ef354f616641ebd649284ea864ed3bb3323fb0524174
+total 15816
+-rw-r--r-- 1 root root 2039808 Dec 25 18:49 owner-1.sqlite3
+-rw-r--r-- 1 root root 7639040 Dec 10 13:43 owner-3.sqlite3
+-rw-r--r-- 1 root root 2265088 Dec 25 18:27 owner-4.sqlite3
+-rw------- 1 root root 3784766 Dec 25 21:28 public-catalog.json
+drwx------ 2 root root    8192 Dec 10 13:42 quote-library-4db7d8f7330e814bcdaf
+lrwxrwxrwx 1 root root      62 Dec 10 13:41 quote-library-current -> /opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+-rw-r--r-- 1 root root  450560 Dec 25 18:49 website.sqlite3
+
+===== 5. 建立独立虚拟环境并安装依赖 =====
+为虚拟环境安装 pysqlite3 兼容层
+python 3.11.7 | sqlite 3.51.1
+has RETURNING: True | module: /opt/emergent/observer-venv/lib64/python3.11/site-packages/pysqlite3/__init__.py
+
+===== 6. 写入环境变量文件（不覆盖已有值） =====
+保留已有 OBSERVER_SITE_DATA
+保留已有 OBSERVER_PUBLIC_CATALOG
+保留已有 OBSERVER_SITE_ORIGIN
+已启用豆包 Seed 评估
+保留已有 ADMIN_TOKEN
+环境文件权限：600 root:root /opt/emergent/observer-api.env
+
+===== 7. 写入 systemd 服务 =====
+● observer-api.service - Observer site API (FastAPI)
+   Loaded: loaded (/etc/systemd/system/observer-api.service; enabled; vendor preset: disabled)
+   Active: active (running) since Fri 2026-12-25 21:28:35 CST; 113ms ago
+ Main PID: 59660 (uvicorn)
+    Tasks: 1 (limit: 4421)
+   Memory: 4.0M
+   CGroup: /system.slice/observer-api.service
+           └─59660 /opt/emergent/observer-venv/bin/python3.11 /opt/emergent/observer-venv/bin/uvicorn site_server:app --host 127.0.0.1 --port 8787 --workers 1
+
+Dec 25 21:28:35 C202608092267825 systemd[1]: observer-api.service: Succeeded.
+Dec 25 21:28:35 C202608092267825 systemd[1]: Stopped Observer site API (FastAPI).
+Dec 25 21:28:35 C202608092267825 systemd[1]: Started Observer site API (FastAPI).
+
+===== 8. 本机健康检查 =====
+{"ok":true}
+
+===== 9. 接通主站 Nginx 代理 =====
+站点配置：/www/server/panel/vhost/nginx/cg-fintech.com.conf
+备份到 /root/nginx-backups/cg-fintech.com.conf.20261225-212823
+配置里已有 /api/observer/，跳过插入
+nginx: the configuration file /www/server/nginx/conf/nginx.conf syntax is ok
+nginx: configuration file /www/server/nginx/conf/nginx.conf test is successful
+Nginx 已重载
+
+===== 10. 通过 Nginx 实测 =====
+/api/observer/health -> 200
+/api/health（原有内容接口） -> 200
+/api/observer/health -> 200
+/api/observer/public/accounts -> 200
+/api/observer/public/strategies -> 200
+/api/observer/probe/versions -> 200
+/api/observer/session -> 401
+公开账号条数：13
+探针版本：{"mt4":{"version":"1.11","available":true},"mt5":{"version":"1.11","available":true}}
+管理接口匿名访问应返回 401：
+/api/observer/admin/accounts（匿名） -> 401
+/api/observer/admin/probes（匿名） -> 401
+/api/observer/admin/accounts（已登录） -> 200
+  后台账号条目数：16
+/api/observer/admin/probes（已登录） -> 200
+  探针平台：mt4,mt5
+
+===== 部署完成 =====
+数据目录：/opt/emergent/observer-data
+服务：systemctl status observer-api
