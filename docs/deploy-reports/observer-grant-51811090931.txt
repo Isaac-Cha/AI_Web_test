@@ -1,0 +1,44 @@
+== grant ==
+release=2026-12-25-tick-v1
+expires=1798235984
+sha256_prefix=454e4767b6c7
+== df_h ==
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1        15G  7.6G  7.4G  51% /
+/dev/vdb1        49G  3.7G   43G   8% /srv/data
+== fstab_entries ==
+14:UUID=6940f20b-9d5f-400c-8937-c3ee267a2cc6 /srv/data ext4 defaults 0 2
+15:/srv/data/observer-data /opt/emergent/observer-data none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+16:/srv/data/wwwroot/cg-fintech.com /www/wwwroot/cg-fintech.com none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+17:/srv/data/wwwlogs /www/wwwlogs none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+18:/srv/data/wwwbackup /www/backup none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+19:/srv/data/emergent-code /opt/emergent/Emergent none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+20:/srv/data/mongo /var/lib/mongo none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+== bind_targets ==
+/opt/emergent/observer-data -> /dev/vdb1[/observer-data] ext4
+/www/wwwroot/cg-fintech.com -> /dev/vdb1[/wwwroot/cg-fintech.com] ext4
+/www/wwwlogs -> /dev/vdb1[/wwwlogs] ext4
+/www/backup -> /dev/vdb1[/wwwbackup] ext4
+/opt/emergent/Emergent -> /dev/vdb1[/emergent-code] ext4
+/var/lib/mongo -> /dev/vdb1[/mongo] ext4
+== services ==
+emergent-api=active
+observer-api=active
+mongod=active
+nginx=active
+bt=active
+site_total=active
+show-thumb-api=active
+== current_pointer ==
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+== quote_dirs ==
+quote-library-4db7d8f7330e814bcdaf
+quote-library-current
+== local_health ==
+http://127.0.0.1:8000/api/health 200
+http://127.0.0.1:8787/health 404
+http://127.0.0.1:8787/api/observer/health 200
+== public_health ==
+https://www.cg-fintech.com/ 200
+https://www.cg-fintech.com/health 200
+https://www.cg-fintech.com/api/observer/health 200
