@@ -18,7 +18,7 @@ jobs:
       VPS_PORT: ${{ secrets.VPS_PORT }}
     steps:
       - uses: actions/checkout@v4
-      - name: Authorize a limited upload and check storage
+      - name: Inspect storage (read-only) and check release preflight
         shell: bash
         run: |
           set -euo pipefail
@@ -28,6 +28,31 @@ jobs:
             -o LogLevel=ERROR -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -s' \
             > "$RUNNER_TEMP/observer-release-state" <<'REMOTE'
           set -euo pipefail
+          echo '== disk_usage =='
+          /opt/emergent/observer-venv/bin/python - <<'PY'
+          import shutil
+          usage = shutil.disk_usage('/opt/emergent/observer-data')
+          print('storage_total=' + str(usage.total))
+          print('storage_used=' + str(usage.used))
+          print('storage_free=' + str(usage.free))
+          PY
+          echo '== df_h =='
+          df -h / /opt/emergent/observer-data 2>/dev/null || true
+          echo '== root_top =='
+          timeout 240 du -x -h --max-depth=1 / 2>/dev/null | sort -h | tail -30 || true
+          echo '== opt_emergent =='
+          du -sh /opt/emergent/* 2>/dev/null | sort -h || true
+          echo '== observer_data_total =='
+          du -sh /opt/emergent/observer-data 2>/dev/null || true
+          echo '== observer_data_entries =='
+          du -sh /opt/emergent/observer-data/* /opt/emergent/observer-data/.quote-release-* 2>/dev/null | sort -h || true
+          echo '== quote_dirs =='
+          ls -1 /opt/emergent/observer-data 2>/dev/null | grep -E '^quote-library-|^\.quote-release-' || true
+          echo '== current_pointer =='
+          readlink -f /opt/emergent/observer-data/quote-library-current 2>/dev/null || true
+          echo '== journal =='
+          journalctl --disk-usage 2>/dev/null || true
+          echo '== release_preflight =='
           /opt/emergent/observer-venv/bin/python - <<'PY'
           import hashlib, json, shutil, time
           from pathlib import Path
@@ -44,7 +69,7 @@ jobs:
           print('release_access=ready')
           PY
           REMOTE
-      - name: Report preflight status
+      - name: Report storage status
         if: always()
         shell: bash
         run: |
@@ -54,10 +79,10 @@ jobs:
           git fetch origin observer-deploy-report
           git checkout -B observer-deploy-report origin/observer-deploy-report
           mkdir -p docs/deploy-reports
-          result="docs/deploy-reports/observer-data-release-${GITHUB_RUN_ID}.txt"
-          grep -E '^release_[a-z_]+=[a-f0-9]+$|^release_access=ready$' "$RUNNER_TEMP/observer-release-state" > "$result" || true
-          if [ ! -s "$result" ]; then printf 'release_access=unavailable\n' > "$result"; fi
+          result="docs/deploy-reports/observer-storage-${GITHUB_RUN_ID}.txt"
+          grep -v 'release_catalog_hash' "$RUNNER_TEMP/observer-release-state" > "$result" || true
+          if [ ! -s "$result" ]; then printf 'storage_status=unavailable\n' > "$result"; fi
           cat "$result"
           git add -- "$result"
-          git commit -m 'chore: observer reference release status'
+          git commit -m 'chore: observer VPS storage inspection'
           git push origin observer-deploy-report
