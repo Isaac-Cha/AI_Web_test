@@ -1,9 +1,8 @@
 name: Observer data disk migration
 
-# Phase 2d: switch. Stop services, delta-sync, verify, move old dirs aside
-# (renamed *.prev, kept on root for rollback), bind-mount /srv/data subdirs back
-# onto the original absolute paths via /etc/fstab, restart services, health check.
-# Any failure after the switch point triggers an automatic rollback.
+# Phase 2e: post-switch cleanup. Re-verify every target is bind-mounted to the
+# data disk while services are healthy, then delete the *.prev copies left on the
+# root filesystem to release space. Fails closed if any target is not mounted.
 
 on:
   push:
@@ -14,7 +13,7 @@ permissions:
   contents: write
 
 jobs:
-  switch:
+  cleanup:
     runs-on: ubuntu-latest
     env:
       VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -23,7 +22,7 @@ jobs:
       VPS_PORT: ${{ secrets.VPS_PORT }}
     steps:
       - uses: actions/checkout@v4
-      - name: Switch paths onto /srv/data via bind mounts
+      - name: Verify mounts then delete old copies on root
         shell: bash
         run: |
           set -uo pipefail
@@ -31,137 +30,53 @@ jobs:
           sudo apt-get install -y -qq sshpass rsync
           sshpass -p "$VPS_PASSWORD" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o LogLevel=ERROR -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -s' \
-            > "$RUNNER_TEMP/switch.txt" 2>&1 <<'REMOTE'
+            > "$RUNNER_TEMP/cleanup.txt" 2>&1 <<'REMOTE'
           set -uo pipefail
-
-          SRC=/srv/data
+          fail() { echo "ABORT: $*"; exit 1; }
           PATHS="/opt/emergent/observer-data /www/wwwroot/cg-fintech.com /www/wwwlogs /www/backup /opt/emergent/Emergent /var/lib/mongo"
-          FSTAB_BAK=""
-          SWITCH_STARTED=0
 
-          start_services() {
-            systemctl start mongod 2>/dev/null; sleep 2
-            systemctl start emergent-api observer-api nginx show-thumb-api site_total bt 2>/dev/null
-            sleep 2
-          }
-
-          rollback() {
-            echo '!! ROLLBACK STARTED !!'
-            for p in $PATHS; do mountpoint -q "$p" && umount "$p" 2>/dev/null; done
-            for p in $PATHS; do
-              rmdir "$p" 2>/dev/null
-              if [ -d "$p.prev" ]; then mv "$p.prev" "$p" 2>/dev/null && echo "restored $p"; fi
-            done
-            if [ -n "$FSTAB_BAK" ] && [ -f "$FSTAB_BAK" ]; then cp -a "$FSTAB_BAK" /etc/fstab; echo "fstab restored from $FSTAB_BAK"; fi
-            systemctl daemon-reload 2>/dev/null
-            start_services
-            echo '!! ROLLBACK DONE !!'
-          }
-          abort() { echo "ABORT: $*"; [ "$SWITCH_STARTED" = 1 ] && rollback; exit 1; }
-
-          echo '== guards =='
-          mountpoint -q $SRC || abort "$SRC not mounted"
-          for d in $PATHS; do
-            [ -d "$d" ] || abort "missing source path $d"
-            [ -e "$d.prev" ] && abort "$d.prev already exists (already switched?)"
-          done
-          for pair in "$SRC/observer-data" "$SRC/wwwroot/cg-fintech.com" "$SRC/wwwlogs" "$SRC/wwwbackup" "$SRC/emergent-code" "$SRC/mongo"; do
-            [ -d "$pair" ] || abort "missing staged copy $pair"
-          done
-
-          echo '== stop services =='
-          systemctl stop nginx show-thumb-api site_total observer-api emergent-api 2>/dev/null
-          systemctl stop mongod 2>/dev/null; sleep 3
-          systemctl stop bt 2>/dev/null
-          for s in nginx observer-api emergent-api mongod show-thumb-api site_total bt; do
-            echo "$s=$(systemctl is-active $s 2>/dev/null)"
-          done
-          systemctl is-active --quiet mongod && echo 'WARN: mongod still active'
-
-          echo '== delta sync (--delete) =='
-          sync_one() { rsync -aHAX --delete --numeric-ids "$1"/ "$2"/ || abort "delta rsync $1"; }
-          sync_one /opt/emergent/observer-data  $SRC/observer-data
-          sync_one /www/wwwroot/cg-fintech.com  $SRC/wwwroot/cg-fintech.com
-          sync_one /www/wwwlogs                 $SRC/wwwlogs
-          sync_one /www/backup                  $SRC/wwwbackup
-          sync_one /opt/emergent/Emergent       $SRC/emergent-code
-          sync_one /var/lib/mongo               $SRC/mongo
-
-          echo '== verify identical (dry-run diff, 0 = identical) =='
-          verify_one() {
-            local n
-            n=$(rsync -aHAXn --delete --numeric-ids --itemize-changes "$1"/ "$2"/ 2>/dev/null | wc -l)
-            echo "diff_lines $1 = $n"
-            [ "$n" -eq 0 ] || abort "still differs: $1 ($n)"
-          }
-          verify_one /opt/emergent/observer-data  $SRC/observer-data
-          verify_one /www/wwwroot/cg-fintech.com  $SRC/wwwroot/cg-fintech.com
-          verify_one /www/wwwlogs                 $SRC/wwwlogs
-          verify_one /www/backup                  $SRC/wwwbackup
-          verify_one /opt/emergent/Emergent       $SRC/emergent-code
-          verify_one /var/lib/mongo               $SRC/mongo
-
-          echo '== switch: rename old aside + create mount points =='
-          SWITCH_STARTED=1
+          echo '== pre-cleanup guards =='
           for p in $PATHS; do
-            mv "$p" "$p.prev" || abort "mv $p"
-            mkdir -p "$p" || abort "mkdir $p"
-            echo "staged $p -> $p.prev"
+            mountpoint -q "$p" || fail "$p is not a mountpoint, refusing to delete .prev"
+            src=$(findmnt -no SOURCE "$p")
+            echo "ok mounted $p -> $src"
           done
-
-          echo '== fstab bind entries =='
-          stamp=$(date +%Y%m%d%H%M%S)
-          FSTAB_BAK="/etc/fstab.bak.$stamp"
-          cp -a /etc/fstab "$FSTAB_BAK" || abort 'fstab backup failed'
-          cat >> /etc/fstab <<EOF
-          $SRC/observer-data /opt/emergent/observer-data none bind,x-systemd.requires-mounts-for=$SRC 0 0
-          $SRC/wwwroot/cg-fintech.com /www/wwwroot/cg-fintech.com none bind,x-systemd.requires-mounts-for=$SRC 0 0
-          $SRC/wwwlogs /www/wwwlogs none bind,x-systemd.requires-mounts-for=$SRC 0 0
-          $SRC/wwwbackup /www/backup none bind,x-systemd.requires-mounts-for=$SRC 0 0
-          $SRC/emergent-code /opt/emergent/Emergent none bind,x-systemd.requires-mounts-for=$SRC 0 0
-          $SRC/mongo /var/lib/mongo none bind,x-systemd.requires-mounts-for=$SRC 0 0
-          EOF
-          systemctl daemon-reload || echo 'daemon-reload warning'
-          mount -a || echo 'mount -a reported non-zero (verifying individually)'
-
-          echo '== verify bind mounts =='
-          for p in $PATHS; do
-            if mountpoint -q "$p"; then
-              printf 'mounted %s -> ' "$p"; findmnt -no SOURCE "$p"
-            else
-              abort "$p is NOT mounted after mount -a"
-            fi
-          done
-
-          echo '== start services =='
-          start_services
           for s in mongod emergent-api observer-api nginx show-thumb-api site_total bt; do
             echo "$s=$(systemctl is-active $s 2>/dev/null)"
           done
-
-          echo '== health checks =='
-          nginx -t 2>&1 | tail -2
-          for u in "http://127.0.0.1:8000/" "http://127.0.0.1:8787/" "http://127.0.0.1:8001/"; do
-            echo "probe $u -> $(curl -s -o /dev/null -m 8 -w '%{http_code}' "$u" 2>/dev/null)"
-          done
-          echo "probe mongo -> $(mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' 2>/dev/null || echo n/a)"
-          echo "probe https -> $(curl -sk -o /dev/null -m 10 -w '%{http_code}' https://www.cg-fintech.com/ 2>/dev/null)"
-          echo "probe quote-release -> $(curl -sk -o /dev/null -m 10 -w '%{http_code}' https://www.cg-fintech.com/api/observer/maintenance/quote-release 2>/dev/null)"
-          ss -ltn 2>/dev/null | grep -E ':(80|443|8000|8001|8787|27017)\b' || true
-
-          echo '== data-path checks =='
-          readlink -f /opt/emergent/observer-data/quote-library-current
-          ls -1 /opt/emergent/observer-data | head -20
-          echo "sqlite_count=$(ls -1 /opt/emergent/observer-data/*.sqlite3 2>/dev/null | wc -l)"
-          du -sh /opt/emergent/observer-data 2>/dev/null
-          echo '-- df of each target --'
-          for p in $PATHS; do df -h "$p" | tail -1; done
-
-          echo '== df =='
           df -h / /srv/data
-          echo 'SWITCH_PHASE=ok'
+
+          echo '== delete old root copies (.prev) =='
+          for p in $PATHS; do
+            if [ -d "$p.prev" ]; then
+              sz=$(du -sh "$p.prev" 2>/dev/null | cut -f1)
+              if rm -rf "$p.prev"; then echo "removed $p.prev ($sz)"; else echo "FAILED removing $p.prev"; fi
+            else
+              echo "no .prev for $p"
+            fi
+          done
+
+          echo '== df after cleanup =='
+          df -h / /srv/data
+
+          echo '== root top (same fs) =='
+          du -x -h --max-depth=1 / 2>/dev/null | sort -h | tail -15
+
+          echo '== fstab =='
+          tail -9 /etc/fstab
+
+          echo '== observer / admin interface probes =='
+          for path in / /health /api/observer/health /api/observer/maintenance/quote-release; do
+            code=$(curl -sk -o /dev/null -m 10 -w '%{http_code}' "https://www.cg-fintech.com$path" 2>/dev/null)
+            echo "GET $path -> $code"
+          done
+          echo "OPTIONS quote-release -> $(curl -sk -o /dev/null -m 10 -w '%{http_code}' -X OPTIONS https://www.cg-fintech.com/api/observer/maintenance/quote-release 2>/dev/null)"
+          echo '-- local observer app routes --'
+          ls -1 /opt/emergent/Emergent/Emergent/observer 2>/dev/null | head -30
+
+          echo 'CLEANUP_PHASE=ok'
           REMOTE
-      - name: Report switch
+      - name: Report cleanup
         if: always()
         shell: bash
         run: |
@@ -171,9 +86,9 @@ jobs:
           git fetch origin observer-deploy-report
           git checkout -B observer-deploy-report origin/observer-deploy-report
           mkdir -p docs/deploy-reports
-          result="docs/deploy-reports/observer-switch-${GITHUB_RUN_ID}.txt"
-          if [ -s "$RUNNER_TEMP/switch.txt" ]; then cp "$RUNNER_TEMP/switch.txt" "$result"; else printf 'switch_status=unavailable\n' > "$result"; fi
+          result="docs/deploy-reports/observer-cleanup-${GITHUB_RUN_ID}.txt"
+          if [ -s "$RUNNER_TEMP/cleanup.txt" ]; then cp "$RUNNER_TEMP/cleanup.txt" "$result"; else printf 'cleanup_status=unavailable\n' > "$result"; fi
           cat "$result"
           git add -- "$result"
-          git commit -m 'chore: observer switch status'
+          git commit -m 'chore: observer cleanup status'
           git push origin observer-deploy-report
