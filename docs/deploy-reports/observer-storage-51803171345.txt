@@ -1,0 +1,49 @@
+== disk_usage ==
+storage_total=16094572544
+storage_used=12032716800
+storage_free=4061855744
+== df_h ==
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1        15G   12G  3.8G  75% /
+/dev/vda1        15G   12G  3.8G  75% /
+== root_top ==
+0	/.Recycle_bin
+0	/media
+0	/mnt
+0	/srv
+4.0K	/patch
+12K	/home
+16K	/tmp
+42M	/etc
+303M	/root
+382M	/boot
+1018M	/var
+2.5G	/www
+3.4G	/opt
+3.5G	/usr
+11G	/
+== opt_emergent ==
+4.0K	/opt/emergent/observer-api.env
+126M	/opt/emergent/observer-venv
+381M	/opt/emergent/Emergent
+2.4G	/opt/emergent/observer-data
+== observer_data_total ==
+2.4G	/opt/emergent/observer-data
+== observer_data_entries ==
+0	/opt/emergent/observer-data/quote-library-current
+16K	/opt/emergent/observer-data/.quote-release-20261210-reference-v1
+440K	/opt/emergent/observer-data/website.sqlite3
+2.0M	/opt/emergent/observer-data/owner-1.sqlite3
+2.2M	/opt/emergent/observer-data/owner-4.sqlite3
+3.7M	/opt/emergent/observer-data/public-catalog.json
+7.3M	/opt/emergent/observer-data/owner-3.sqlite3
+2.4G	/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+== quote_dirs ==
+quote-library-4db7d8f7330e814bcdaf
+quote-library-current
+== current_pointer ==
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+== journal ==
+Archived and active journals take up 28.8M in the file system.
+== release_preflight ==
+release_disk_free=4061896704
