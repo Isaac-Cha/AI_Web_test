@@ -1,0 +1,78 @@
+name: Write observer release grant
+
+on:
+  push:
+    branches: [observer-gpt-vps-diagnostic]
+    paths: ['.github/workflows/observer-release-grant.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  grant:
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+      VPS_PORT: ${{ secrets.VPS_PORT }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install sshpass
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
+      - name: Write release grant and capture state
+        run: |
+          set -euo pipefail
+          sshpass -p "$VPS_PASSWORD" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o LogLevel=ERROR -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -s' \
+            > "$RUNNER_TEMP/observer-grant-state" <<'REMOTE'
+          set -euo pipefail
+          ROOT=/opt/emergent/observer-data
+          umask 077
+          tmp="$ROOT/.quote-release-access.json.new"
+          printf '%s' '{"release":"2026-12-25-tick-v1","expires":1798235984,"sha256":"454e4767b6c7521fec89232179a4a5d19c438abe69349f2094592cdc85a1f28d"}' > "$tmp"
+          chmod 600 "$tmp"
+          mv -f "$tmp" "$ROOT/.quote-release-access.json"
+          echo '== grant =='
+          /opt/emergent/observer-venv/bin/python - <<'PY'
+          import json
+          from pathlib import Path
+          g = json.loads(Path('/opt/emergent/observer-data/.quote-release-access.json').read_text())
+          print('release=' + g['release'])
+          print('expires=' + str(g['expires']))
+          print('sha256_prefix=' + g['sha256'][:12])
+          PY
+          echo '== df_h =='
+          df -h / /srv/data 2>/dev/null || true
+          echo '== fstab_entries =='
+          grep -nE 'srv/data|observer-data|wwwroot/cg-fintech|wwwlogs|www/backup|emergent/Emergent|var/lib/mongo' /etc/fstab 2>/dev/null || true
+          echo '== bind_targets =='
+          for p in /opt/emergent/observer-data /www/wwwroot/cg-fintech.com /www/wwwlogs /www/backup /opt/emergent/Emergent /var/lib/mongo; do printf '%s -> ' "$p"; findmnt -no SOURCE,FSTYPE --target "$p" 2>/dev/null || echo 'MISSING'; done
+          echo '== services =='
+          for u in emergent-api observer-api mongod nginx bt site_total show-thumb-api; do printf '%s=' "$u"; systemctl is-active "$u" 2>/dev/null || true; done
+          echo '== current_pointer =='
+          readlink -f "$ROOT/quote-library-current" 2>/dev/null || true
+          echo '== quote_dirs =='
+          ls -1 "$ROOT" 2>/dev/null | grep -E '^quote-library-' || true
+          echo '== local_health =='
+          for url in http://127.0.0.1:8000/api/health http://127.0.0.1:8787/health http://127.0.0.1:8787/api/observer/health; do printf '%s ' "$url"; curl -s -o /dev/null -w '%{http_code}\n' --max-time 8 "$url" 2>/dev/null || echo ERR; done
+          echo '== public_health =='
+          for url in https://www.cg-fintech.com/ https://www.cg-fintech.com/health https://www.cg-fintech.com/api/observer/health; do printf '%s ' "$url"; curl -s -o /dev/null -w '%{http_code}\n' --max-time 12 "$url" 2>/dev/null || echo ERR; done
+          REMOTE
+      - name: Publish grant state report
+        if: always()
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin observer-deploy-report
+          git checkout -B observer-deploy-report origin/observer-deploy-report
+          mkdir -p docs/deploy-reports
+          result="docs/deploy-reports/observer-grant-${GITHUB_RUN_ID}.txt"
+          cp "$RUNNER_TEMP/observer-grant-state" "$result" || printf 'grant_state=unavailable\n' > "$result"
+          cat "$result"
+          git add -- "$result"
+          git commit -m 'chore: observer release grant state'
+          git push origin observer-deploy-report
