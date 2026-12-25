@@ -1,0 +1,40 @@
+active_library=/opt/emergent/observer-data/quote-library-64c244dd8a8a8ca3f1ab
+== df_before ==
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1        15G  7.6G  7.5G  51% /
+/dev/vdb1        49G  6.0G   41G  13% /srv/data
+== remove_prev_copies ==
+removed /www/wwwroot/cg-fintech.com.prev
+-- remaining_prev --
+== remove_old_quote_libraries ==
+removed /opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+keep active /opt/emergent/observer-data/quote-library-64c244dd8a8a8ca3f1ab
+keep symlink /opt/emergent/observer-data/quote-library-current
+== remove_release_stage_dirs ==
+removed /opt/emergent/observer-data/.quote-release-2026-12-25-tick-v1
+removed /opt/emergent/observer-data/.quote-release-20261210-reference-v1
+== post_checks ==
+-- quote_pointer --
+/opt/emergent/observer-data/quote-library-64c244dd8a8a8ca3f1ab
+-- quote_dirs --
+2.4G	/opt/emergent/observer-data/quote-library-64c244dd8a8a8ca3f1ab
+4.0K	/opt/emergent/observer-data/quote-library-current
+-- observer_data_bytes --
+2575664053
+-- df_after --
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1        15G  7.6G  7.5G  51% /
+/dev/vdb1        49G  3.7G   43G   8% /srv/data
+-- services --
+emergent-api=active
+observer-api=active
+mongod=active
+nginx=active
+bt=active
+site_total=active
+show-thumb-api=active
+-- health --
+http://127.0.0.1:8000/api/health 200
+http://127.0.0.1:8787/api/observer/health 200
+https://www.cg-fintech.com/ 200
+https://www.cg-fintech.com/api/observer/health 200
