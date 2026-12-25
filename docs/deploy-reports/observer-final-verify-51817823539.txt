@@ -1,0 +1,56 @@
+== fstab ==
+14:UUID=6940f20b-9d5f-400c-8937-c3ee267a2cc6 /srv/data ext4 defaults 0 2
+15:/srv/data/observer-data /opt/emergent/observer-data none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+16:/srv/data/wwwroot/cg-fintech.com /www/wwwroot/cg-fintech.com none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+17:/srv/data/wwwlogs /www/wwwlogs none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+18:/srv/data/wwwbackup /www/backup none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+19:/srv/data/emergent-code /opt/emergent/Emergent none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+20:/srv/data/mongo /var/lib/mongo none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+== df ==
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1        15G  7.6G  7.4G  51% /
+/dev/vdb1        49G  6.0G   41G  13% /srv/data
+== data_mount ==
+/dev/vdb1 ext4   /srv/data
+== bind_targets ==
+/opt/emergent/observer-data -> /dev/vdb1[/observer-data] ext4
+/www/wwwroot/cg-fintech.com -> /dev/vdb1[/wwwroot/cg-fintech.com] ext4
+/www/wwwlogs -> /dev/vdb1[/wwwlogs] ext4
+/www/backup -> /dev/vdb1[/wwwbackup] ext4
+/opt/emergent/Emergent -> /dev/vdb1[/emergent-code] ext4
+/var/lib/mongo -> /dev/vdb1[/mongo] ext4
+== write_paths_dev ==
+/opt/emergent/observer-data -> /www/wwwroot/cg-fintech.com -> /www/wwwlogs -> /www/backup -> /opt/emergent/Emergent -> /var/lib/mongo -> == services ==
+emergent-api=active
+observer-api=active
+mongod=active
+nginx=active
+bt=active
+site_total=active
+show-thumb-api=active
+== quote_pointer ==
+/opt/emergent/observer-data/quote-library-64c244dd8a8a8ca3f1ab
+== quote_dirs ==
+2.4G	/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+2.4G	/opt/emergent/observer-data/quote-library-64c244dd8a8a8ca3f1ab
+4.0K	/opt/emergent/observer-data/quote-library-current
+== quote_marker ==
+{"datasets": ["histdata-xauusd-library.sqlite3", "xauusd-c-reference.sqlite3", "histdata-eurusd-library.sqlite3", "histdata-gbpusd-library.sqlite3", "histdata-audusd-library.sqlite3", "histdata-usdjpy-library.sqlite3"], "release": "2026-12-25-tick-v1"}== quote_totals ==
+current_bytes=62
+observer_data_bytes=5117117949
+== grant_file ==
+absent (revoked)
+== release_stage_dirs ==
+/opt/emergent/observer-data/.quote-release-2026-12-25-tick-v1
+/opt/emergent/observer-data/.quote-release-20261210-reference-v1
+== stale_prev ==
+/www/wwwroot/cg-fintech.com.prev
+== recompute_evidence ==
+owner-1.sqlite3 jobs={'done': 1} revisions=1 latest=1798217438.5834813 pending=0
+owner-3.sqlite3 jobs={'done': 1} revisions=1 latest=1798217406.675752 pending=0
+owner-4.sqlite3 jobs={'done': 1} revisions=1 latest=1798217412.281278 pending=0
+== health ==
+http://127.0.0.1:8000/api/health 200
+http://127.0.0.1:8787/api/observer/health 200
+https://www.cg-fintech.com/ 200
+https://www.cg-fintech.com/api/observer/health 200
