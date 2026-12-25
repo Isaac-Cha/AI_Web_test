@@ -1,0 +1,86 @@
+== pre-cleanup guards ==
+ok mounted /opt/emergent/observer-data -> /dev/vdb1[/observer-data]
+ok mounted /www/wwwroot/cg-fintech.com -> /dev/vdb1[/wwwroot/cg-fintech.com]
+ok mounted /www/wwwlogs -> /dev/vdb1[/wwwlogs]
+ok mounted /www/backup -> /dev/vdb1[/wwwbackup]
+ok mounted /opt/emergent/Emergent -> /dev/vdb1[/emergent-code]
+ok mounted /var/lib/mongo -> /dev/vdb1[/mongo]
+mongod=active
+emergent-api=active
+observer-api=active
+nginx=active
+show-thumb-api=active
+site_total=active
+bt=active
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1        15G   12G  3.8G  75% /
+/dev/vdb1        49G  3.7G   43G   8% /srv/data
+== delete old root copies (.prev) ==
+removed /opt/emergent/observer-data.prev (2.4G)
+rm: cannot remove '/www/wwwroot/cg-fintech.com.prev/.user.ini': Operation not permitted
+FAILED removing /www/wwwroot/cg-fintech.com.prev
+removed /www/wwwlogs.prev (107M)
+removed /www/backup.prev (162M)
+removed /opt/emergent/Emergent.prev (381M)
+removed /var/lib/mongo.prev (501M)
+== df after cleanup ==
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1        15G  7.6G  7.5G  51% /
+/dev/vdb1        49G  3.7G   43G   8% /srv/data
+== root top (same fs) ==
+0	/.Recycle_bin
+0	/media
+0	/mnt
+0	/srv
+4.0K	/patch
+12K	/home
+20K	/tmp
+42M	/etc
+303M	/root
+382M	/boot
+512M	/var
+630M	/opt
+2.1G	/www
+3.5G	/usr
+7.4G	/
+== fstab ==
+UUID=395b9844-e404-4857-afbb-c6edccaf72f3 /                       xfs     defaults        0 0
+/www/swap    swap    swap    defaults    0 0
+UUID=6940f20b-9d5f-400c-8937-c3ee267a2cc6 /srv/data ext4 defaults 0 2
+/srv/data/observer-data /opt/emergent/observer-data none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+/srv/data/wwwroot/cg-fintech.com /www/wwwroot/cg-fintech.com none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+/srv/data/wwwlogs /www/wwwlogs none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+/srv/data/wwwbackup /www/backup none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+/srv/data/emergent-code /opt/emergent/Emergent none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+/srv/data/mongo /var/lib/mongo none bind,x-systemd.requires-mounts-for=/srv/data 0 0
+== observer / admin interface probes ==
+GET / -> 200
+GET /health -> 200
+GET /api/observer/health -> 200
+GET /api/observer/maintenance/quote-release -> 404
+OPTIONS quote-release -> 405
+-- local observer app routes --
+README.md
+__pycache__
+collectors
+deploy
+history_inbox.py
+list_metrics.py
+mt5_tick_import.py
+probe_releases.py
+profit_curve.py
+public_history.py
+quote_partitions.py
+report_jobs.py
+reports.py
+requirements.txt
+risk.py
+site_admin.py
+site_checks.py
+site_evaluation.py
+site_public.py
+site_quote_release.py
+site_server.py
+statistics_images.py
+storage.py
+CLEANUP_PHASE=ok
