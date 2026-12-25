@@ -1,0 +1,226 @@
+== disk state ==
+TARGET    SOURCE    FSTYPE OPTIONS
+/srv/data /dev/vdb1 ext4   rw,relatime
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1        15G   12G  3.8G  75% /
+/dev/vdb1        49G   24K   47G   1% /srv/data
+/dev/vdb1 /srv/data ext4 rw,relatime 0 0
+== mongo ==
+7:systemLog:
+8:  destination: file
+10:  path: /var/log/mongodb/mongod.log
+14:  dbPath: /var/lib/mongo
+FragmentPath=/usr/lib/systemd/system/mongod.service
+503M	/var/lib/mongo
+no_/www/server/mongodb
+/root/.mongodb/mongosh
+/var/lib/mongo
+/var/cache/dnf/mongodb-org-7.0-bf678acffa4412c3
+/var/log/mongodb
+/usr/share/licenses/mongodb-mongosh
+/usr/share/doc/mongodb-org-server
+/usr/share/doc/mongodb-mongosh
+/usr/share/doc/mongodb-database-tools
+== unit show-thumb ==
+# /etc/systemd/system/show-thumb-api.service
+[Unit]
+Description=Show Thumb (办二) Game Backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/show-thumb
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/show-thumb/game/backend/.venv/bin/uvicorn game.backend.server:app \
+            --host 127.0.0.1 --port 8001 --workers 1 --log-level info
+Restart=on-failure
+RestartSec=3s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=show-thumb-api
+
+[Install]
+WantedBy=multi-user.target
+== unit site_total ==
+# /etc/systemd/system/site_total.service
+[Unit]
+Description=Site Total Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/www/server/site_total
+ExecStart=/www/server/site_total/site_total
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+504M	/opt/show-thumb
+== observer-data detail ==
+total 15836
+drwx------ 4 root root    4096 Dec 25 23:42 .
+drwxr-xr-x 5 root root      88 Dec 10 00:18 ..
+drwx------ 3 root root      56 Dec 10 13:41 .quote-release-20261210-reference-v1
+-rw-r--r-- 1 root root 2048000 Dec 25 21:28 owner-1.sqlite3
+-rw-r--r-- 1 root root 7639040 Dec 25 21:28 owner-3.sqlite3
+-rw-r--r-- 1 root root 2273280 Dec 25 21:28 owner-4.sqlite3
+-rw------- 1 root root 3784766 Dec 25 21:28 public-catalog.json
+drwx------ 2 root root    8192 Dec 10 13:42 quote-library-4db7d8f7330e814bcdaf
+lrwxrwxrwx 1 root root      62 Dec 10 13:41 quote-library-current -> /opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+-rw-r--r-- 1 root root  450560 Dec 25 18:49 website.sqlite3
+0	/opt/emergent/observer-data/quote-library-current
+440K	/opt/emergent/observer-data/website.sqlite3
+2.0M	/opt/emergent/observer-data/owner-1.sqlite3
+2.2M	/opt/emergent/observer-data/owner-4.sqlite3
+3.7M	/opt/emergent/observer-data/public-catalog.json
+7.3M	/opt/emergent/observer-data/owner-3.sqlite3
+2.4G	/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+== emergent code tree sizes ==
+4.0K	/opt/emergent/Emergent/README.md
+4.0K	/opt/emergent/Emergent/vercel.json
+16K	/opt/emergent/Emergent/deploy-test
+28K	/opt/emergent/Emergent/docs
+1.1M	/opt/emergent/Emergent/game
+2.4M	/opt/emergent/Emergent/legacy_ai_web_test
+371M	/opt/emergent/Emergent/Emergent
+0	/opt/emergent/Emergent/Emergent/tests
+4.0K	/opt/emergent/Emergent/Emergent/README.md
+8.0K	/opt/emergent/Emergent/Emergent/design_guidelines.json
+8.0K	/opt/emergent/Emergent/Emergent/test_reports
+8.0K	/opt/emergent/Emergent/Emergent/test_result.md
+16K	/opt/emergent/Emergent/Emergent/memory
+64K	/opt/emergent/Emergent/Emergent/tools
+2.5M	/opt/emergent/Emergent/Emergent/frontend
+4.7M	/opt/emergent/Emergent/Emergent/observer
+364M	/opt/emergent/Emergent/Emergent/backend
+== write-ish dirs under app + www ==
+/opt/emergent/Emergent/Emergent/backend/backups
+== sqlite/db files on root fs ==
+/etc/aliases.db
+/var/lib/dnf/history.sqlite
+/var/cache/dnf/packages.db
+/opt/emergent/observer-data/website.sqlite3
+/opt/emergent/observer-data/owner-1.sqlite3
+/opt/emergent/observer-data/owner-3.sqlite3
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf/histdata-xauusd-library.sqlite3
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf/xauusd-c-reference.sqlite3
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf/histdata-eurusd-library.sqlite3
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf/histdata-gbpusd-library.sqlite3
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf/histdata-audusd-library.sqlite3
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf/histdata-usdjpy-library.sqlite3
+/opt/emergent/observer-data/owner-4.sqlite3
+/www/server/panel/data/default.db
+/www/server/panel/data/system.db
+/www/server/panel/data/db/default.db
+/www/server/panel/data/db/firewall.db
+/www/server/panel/data/db/panel.db
+/www/server/panel/data/db/backup.db
+/www/server/panel/data/db/site.db
+/www/server/panel/data/db/crontab.db
+/www/server/panel/data/db/database.db
+/www/server/panel/data/db/ftp.db
+/www/server/panel/data/db/log.db
+/www/server/panel/data/db/task.db
+/www/server/panel/data/db/ssl_data.db
+/www/server/panel/data/db/docker.db
+/www/server/panel/data/db/client_info.db
+/www/server/panel/data/db/script.db
+/www/server/panel/data/db/node.db
+/www/server/panel/data/db/node_load_balance.db
+/www/server/panel/data/db/node_file_transfer.db
+/www/server/panel/data/db/node_task_flow.db
+/www/server/panel/data/safeCloud/dir_record.db
+/www/server/panel/data/bt_security/file_detect.db
+/www/server/panel/data/plugin_total.db
+/www/server/panel/data/docker.db
+/www/server/panel/data/crontab.db
+/www/server/panel/data/bt_hids.db
+/www/server/panel/class/btdockerModel/config/docker_hub_repos.db
+/www/server/panel/class/projectModel/wordpress.db
+/www/backup/panel/db/default.db
+/www/backup/panel/db/firewall.db
+/www/backup/panel/db/panel.db
+/www/backup/panel/db/backup.db
+/www/backup/panel/db/site.db
+/www/backup/panel/db/crontab.db
+/www/backup/panel/db/database.db
+/www/backup/panel/db/ftp.db
+/www/backup/panel/db/log.db
+/www/backup/panel/db/task.db
+/www/backup/panel/db/ssl_data.db
+/www/backup/panel/db/docker.db
+/www/backup/panel/db/client_info.db
+/www/backup/panel/db/script.db
+/www/backup/panel/db/node.db
+/www/backup/panel/db/node_load_balance.db
+/www/backup/panel/db/node_file_transfer.db
+/www/backup/panel/db/node_task_flow.db
+== www sizes ==
+4.0K	/www/disk.pl
+520K	/www/reserve_space.pl
+102M	/www/wwwroot
+111M	/www/wwwlogs
+162M	/www/backup
+1.1G	/www/server
+1.1G	/www/swap
+584M	/www/server/panel
+0	/www/server/pyporject_evn
+4.0K	/www/server/lib.pl
+4.0K	/www/server/python_project
+12K	/www/server/stop
+64K	/www/server/cron
+13M	/www/server/site_total
+516M	/www/server/nginx
+584M	/www/server/panel
+0	/www/wwwroot/default
+102M	/www/wwwroot/cg-fintech.com
+-- /www/backup --
+total 17272
+drw------- 6 root root       83 Aug 10 02:10 .
+drwxr-xr-x 7 root root      135 Aug  9 23:47 ..
+drw------- 3 root root       19 Aug  9 23:50 database
+drw------- 3 root root       17 Aug 10 02:10 file_history
+-rw------- 1 root root 17682360 Aug 10 00:25 nginxBak
+drw------- 3 root root     4096 Dec 25 00:02 panel
+drw------- 2 root root        6 Aug  9 23:44 site
+== root big dirs (same fs) ==
+16M	/etc/firewalld
+19M	/root/emergent-backups
+37M	/usr/sbin
+42M	/etc
+44M	/usr/include
+74M	/root/.npm
+82M	/usr/src
+102M	/www/wwwroot
+103M	/usr/libexec
+111M	/usr/local
+111M	/www/wwwlogs
+138M	/var/cache
+157M	/var/log
+162M	/www/backup
+171M	/root/.cache
+303M	/root
+382M	/boot
+428M	/usr/lib64
+504M	/opt/show-thumb
+510M	/usr/share
+724M	/var/lib
+819M	/usr/bin
+1018M	/var
+1.1G	/www/server
+1.4G	/usr/lib
+2.5G	/www
+2.9G	/opt/emergent
+3.4G	/opt
+3.5G	/usr
+11G	/
+INVENTORY_PHASE=ok
