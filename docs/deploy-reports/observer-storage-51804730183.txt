@@ -1,0 +1,100 @@
+== disk_usage ==
+storage_total=16094572544
+storage_used=12029497344
+storage_free=4065075200
+== df_h ==
+Filesystem      Size  Used Avail Use% Mounted on
+devtmpfs        346M     0  346M   0% /dev
+tmpfs           386M   16K  386M   1% /dev/shm
+tmpfs           386M   11M  376M   3% /run
+tmpfs           386M     0  386M   0% /sys/fs/cgroup
+/dev/vda1        15G   12G  3.8G  75% /
+tmpfs            78M     0   78M   0% /run/user/0
+== lsblk ==
+NAME   FSTYPE  LABEL  UUID                                 MOUNTPOINT
+sr0    iso9660 cidata 2026-12-25-23-05-43-00               
+vda                                                        
+└─vda1 xfs            395b9844-e404-4857-afbb-c6edccaf72f3 /
+vdb                                                        
+└─vdb1 ext4           6940f20b-9d5f-400c-8937-c3ee267a2cc6 
+== fdisk ==
+Disk /dev/vda: 15 GiB, 16106127360 bytes, 31457280 sectors
+Units: sectors of 1 * 512 = 512 bytes
+Sector size (logical/physical): 512 bytes / 512 bytes
+I/O size (minimum/optimal): 512 bytes / 512 bytes
+Disklabel type: dos
+Disk identifier: 0x6368bc3b
+
+Device     Boot Start      End  Sectors Size Id Type
+/dev/vda1  *     2048 31457246 31455199  15G 83 Linux
+
+
+Disk /dev/vdb: 50 GiB, 53687091200 bytes, 104857600 sectors
+Units: sectors of 1 * 512 = 512 bytes
+Sector size (logical/physical): 512 bytes / 512 bytes
+I/O size (minimum/optimal): 512 bytes / 512 bytes
+Disklabel type: dos
+Disk identifier: 0xe2904a89
+
+Device     Boot Start       End   Sectors Size Id Type
+/dev/vdb1         128 104857472 104857345  50G 83 Linux
+== services ==
+nginx=enabled
+mongod=enabled
+emergent-api=enabled
+observer-api=enabled
+== fstab ==
+
+#
+# /etc/fstab
+# Created by anaconda on Tue Jan 25 20:03:39 2022
+#
+# Accessible filesystems, by reference, are maintained under '/dev/disk/'.
+# See man pages fstab(5), findfs(8), mount(8) and/or blkid(8) for more info.
+#
+# After editing this file, run 'systemctl daemon-reload' to update systemd
+# units generated from this file.
+#
+UUID=395b9844-e404-4857-afbb-c6edccaf72f3 /                       xfs     defaults        0 0
+/www/swap    swap    swap    defaults    0 0
+== root_top ==
+0	/.Recycle_bin
+0	/media
+0	/mnt
+0	/srv
+4.0K	/patch
+12K	/home
+20K	/tmp
+42M	/etc
+303M	/root
+382M	/boot
+1017M	/var
+2.5G	/www
+3.4G	/opt
+3.5G	/usr
+11G	/
+== opt_emergent ==
+4.0K	/opt/emergent/observer-api.env
+126M	/opt/emergent/observer-venv
+381M	/opt/emergent/Emergent
+2.4G	/opt/emergent/observer-data
+== observer_data_total ==
+2.4G	/opt/emergent/observer-data
+== observer_data_entries ==
+0	/opt/emergent/observer-data/quote-library-current
+16K	/opt/emergent/observer-data/.quote-release-20261210-reference-v1
+440K	/opt/emergent/observer-data/website.sqlite3
+2.0M	/opt/emergent/observer-data/owner-1.sqlite3
+2.2M	/opt/emergent/observer-data/owner-4.sqlite3
+3.7M	/opt/emergent/observer-data/public-catalog.json
+7.3M	/opt/emergent/observer-data/owner-3.sqlite3
+2.4G	/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+== quote_dirs ==
+quote-library-4db7d8f7330e814bcdaf
+quote-library-current
+== current_pointer ==
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+== journal ==
+Archived and active journals take up 9.6M in the file system.
+== release_preflight ==
+release_disk_free=4065116160
