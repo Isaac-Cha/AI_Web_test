@@ -1,0 +1,78 @@
+== guards ==
+== stop services ==
+nginx=inactive
+observer-api=inactive
+emergent-api=inactive
+mongod=inactive
+show-thumb-api=inactive
+site_total=inactive
+bt=inactive
+== delta sync (--delete) ==
+== verify identical (dry-run diff, 0 = identical) ==
+diff_lines /opt/emergent/observer-data = 0
+diff_lines /www/wwwroot/cg-fintech.com = 0
+diff_lines /www/wwwlogs = 0
+diff_lines /www/backup = 0
+diff_lines /opt/emergent/Emergent = 0
+diff_lines /var/lib/mongo = 0
+== switch: rename old aside + create mount points ==
+staged /opt/emergent/observer-data -> /opt/emergent/observer-data.prev
+staged /www/wwwroot/cg-fintech.com -> /www/wwwroot/cg-fintech.com.prev
+staged /www/wwwlogs -> /www/wwwlogs.prev
+staged /www/backup -> /www/backup.prev
+staged /opt/emergent/Emergent -> /opt/emergent/Emergent.prev
+staged /var/lib/mongo -> /var/lib/mongo.prev
+== fstab bind entries ==
+== verify bind mounts ==
+mounted /opt/emergent/observer-data -> /dev/vdb1[/observer-data]
+mounted /www/wwwroot/cg-fintech.com -> /dev/vdb1[/wwwroot/cg-fintech.com]
+mounted /www/wwwlogs -> /dev/vdb1[/wwwlogs]
+mounted /www/backup -> /dev/vdb1[/wwwbackup]
+mounted /opt/emergent/Emergent -> /dev/vdb1[/emergent-code]
+mounted /var/lib/mongo -> /dev/vdb1[/mongo]
+== start services ==
+mongod=active
+emergent-api=active
+observer-api=active
+nginx=active
+show-thumb-api=active
+site_total=active
+bt=active
+== health checks ==
+nginx: the configuration file /www/server/nginx/conf/nginx.conf syntax is ok
+nginx: configuration file /www/server/nginx/conf/nginx.conf test is successful
+probe http://127.0.0.1:8000/ -> 404
+probe http://127.0.0.1:8787/ -> 404
+probe http://127.0.0.1:8001/ -> 200
+probe mongo -> 1
+probe https -> 200
+probe quote-release -> 404
+LISTEN 0      128        127.0.0.1:27017      0.0.0.0:*          
+LISTEN 0      511          0.0.0.0:80         0.0.0.0:*          
+LISTEN 0      2048       127.0.0.1:8787       0.0.0.0:*          
+LISTEN 0      511          0.0.0.0:443        0.0.0.0:*          
+LISTEN 0      2048       127.0.0.1:8000       0.0.0.0:*          
+LISTEN 0      2048       127.0.0.1:8001       0.0.0.0:*          
+== data-path checks ==
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+owner-1.sqlite3
+owner-3.sqlite3
+owner-4.sqlite3
+public-catalog.json
+quote-library-4db7d8f7330e814bcdaf
+quote-library-current
+website.sqlite3
+sqlite_count=4
+2.4G	/opt/emergent/observer-data
+-- df of each target --
+/dev/vdb1        49G  3.7G   43G   8% /opt/emergent/observer-data
+/dev/vdb1        49G  3.7G   43G   8% /www/wwwroot/cg-fintech.com
+/dev/vdb1        49G  3.7G   43G   8% /www/wwwlogs
+/dev/vdb1        49G  3.7G   43G   8% /www/backup
+/dev/vdb1        49G  3.7G   43G   8% /opt/emergent/Emergent
+/dev/vdb1        49G  3.7G   43G   8% /var/lib/mongo
+== df ==
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1        15G   12G  3.8G  75% /
+/dev/vdb1        49G  3.7G   43G   8% /srv/data
+SWITCH_PHASE=ok
