@@ -1,0 +1,127 @@
+srv_data_avail_bytes=49820286976
+== rsync /opt/emergent/observer-data -> /srv/data/observer-data ==
+
+Number of files: 307 (reg: 302, dir: 4, link: 1)
+Number of created files: 306 (reg: 302, dir: 3, link: 1)
+Number of deleted files: 0
+Number of regular files transferred: 302
+Total file size: 2,557,620,801 bytes
+Total transferred file size: 2,557,620,739 bytes
+Literal data: 2,557,620,739 bytes
+Matched data: 0 bytes
+File list size: 0
+File list generation time: 0.001 seconds
+File list transfer time: 0.000 seconds
+Total bytes sent: 2,558,263,984
+Total bytes received: 5,784
+
+sent 2,558,263,984 bytes  received 5,784 bytes  113,700,878.58 bytes/sec
+total size is 2,557,620,801  speedup is 1.00
+== rsync /www/wwwroot/cg-fintech.com -> /srv/data/wwwroot/cg-fintech.com ==
+
+Number of files: 87 (reg: 76, dir: 11)
+Number of created files: 86 (reg: 76, dir: 10)
+Number of deleted files: 0
+Number of regular files transferred: 76
+Total file size: 106,129,360 bytes
+Total transferred file size: 106,129,360 bytes
+Literal data: 106,129,360 bytes
+Matched data: 0 bytes
+File list size: 0
+File list generation time: 0.001 seconds
+File list transfer time: 0.000 seconds
+Total bytes sent: 106,160,291
+Total bytes received: 1,523
+
+sent 106,160,291 bytes  received 1,523 bytes  70,774,542.67 bytes/sec
+total size is 106,129,360  speedup is 1.00
+== rsync /www/wwwlogs -> /srv/data/wwwlogs ==
+
+Number of files: 21 (reg: 8, dir: 13)
+Number of created files: 20 (reg: 8, dir: 12)
+Number of deleted files: 0
+Number of regular files transferred: 8
+Total file size: 111,696,388 bytes
+Total transferred file size: 111,696,388 bytes
+Literal data: 111,696,388 bytes
+Matched data: 0 bytes
+File list size: 0
+File list generation time: 0.001 seconds
+File list transfer time: 0.000 seconds
+Total bytes sent: 111,724,684
+Total bytes received: 227
+
+sent 111,724,684 bytes  received 227 bytes  74,483,274.00 bytes/sec
+total size is 111,696,388  speedup is 1.00
+== rsync /www/backup -> /srv/data/wwwbackup ==
+
+Number of files: 49 (reg: 35, dir: 14)
+Number of created files: 48 (reg: 35, dir: 13)
+Number of deleted files: 0
+Number of regular files transferred: 35
+Total file size: 169,599,010 bytes
+Total transferred file size: 169,599,010 bytes
+Literal data: 169,599,010 bytes
+Matched data: 0 bytes
+File list size: 0
+File list generation time: 0.001 seconds
+File list transfer time: 0.000 seconds
+Total bytes sent: 169,643,180
+Total bytes received: 748
+
+sent 169,643,180 bytes  received 748 bytes  67,857,571.20 bytes/sec
+total size is 169,599,010  speedup is 1.00
+== rsync /opt/emergent/Emergent -> /srv/data/emergent-code ==
+
+Number of files: 18,811 (reg: 16,207, dir: 2,600, link: 4)
+Number of created files: 18,810 (reg: 16,207, dir: 2,599, link: 4)
+Number of deleted files: 0
+Number of regular files transferred: 16,207
+Total file size: 358,989,019 bytes
+Total transferred file size: 358,988,977 bytes
+Literal data: 358,988,977 bytes
+Matched data: 0 bytes
+File list size: 524,179
+File list generation time: 0.002 seconds
+File list transfer time: 0.000 seconds
+Total bytes sent: 360,350,102
+Total bytes received: 324,262
+
+sent 360,350,102 bytes  received 324,262 bytes  37,965,722.53 bytes/sec
+total size is 358,989,019  speedup is 1.00
+== rsync /var/lib/mongo -> /srv/data/mongo ==
+
+Number of files: 77 (reg: 74, dir: 3)
+Number of created files: 76 (reg: 74, dir: 2)
+Number of deleted files: 0
+Number of regular files transferred: 74
+Total file size: 524,294,042 bytes
+Total transferred file size: 524,294,042 bytes
+Literal data: 524,294,042 bytes
+Matched data: 0 bytes
+File list size: 0
+File list generation time: 0.003 seconds
+File list transfer time: 0.000 seconds
+Total bytes sent: 524,428,068
+Total bytes received: 1,445
+
+sent 524,428,068 bytes  received 1,445 bytes  149,837,003.71 bytes/sec
+total size is 524,294,042  speedup is 1.00
+== verification: counts & sizes ==
+/opt/emergent/observer-data                src_files=307      dst_files=307      src=2.4G     dst=2.4G    
+/www/wwwroot/cg-fintech.com                src_files=87       dst_files=87       src=102M     dst=102M    
+/www/wwwlogs                               src_files=21       dst_files=21       src=107M     dst=107M    
+/www/backup                                src_files=49       dst_files=49       src=162M     dst=162M    
+/opt/emergent/Emergent                     src_files=18811    dst_files=18811    src=381M     dst=390M    
+/var/lib/mongo                             src_files=77       dst_files=77       src=501M     dst=501M    
+== spot checks ==
+/opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+lrwxrwxrwx 1 root root 62 Dec 10 13:41 /opt/emergent/observer-data/quote-library-current -> /opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+lrwxrwxrwx 1 root root 62 Dec 10 13:41 /srv/data/observer-data/quote-library-current -> /opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+lrwxrwxrwx 1 root root 10 Aug 10 01:04 /srv/data/emergent-code/Emergent/backend/.venv/bin/python -> python3.11
+drwxr-xr-x 4 mongod mongod 4096 Dec 25 23:45 /srv/data/mongo
+== df after warm copy ==
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1        15G   12G  3.8G  75% /
+/dev/vdb1        49G  3.7G   43G   8% /srv/data
+WARM_COPY_PHASE=ok
