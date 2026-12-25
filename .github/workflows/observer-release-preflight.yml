@@ -39,7 +39,7 @@ jobs:
               raise SystemExit('Insufficient space to stage the entire reference library.')
           with NamedTemporaryFile(mode='w', dir=root, delete=False) as stream:
               json.dump(dict(release='2026-12-25-tick-v1', expires=int(time.time()) + 21600,
-                             sha256='b494eb7f6c911afbdeac46e55d907175342b68e6ed47af08960c2a29b3e80a01'), stream)
+                             sha256=''), stream)
           Path(stream.name).replace(root / '.quote-release-access.json')
           print('release_access=ready')
           PY
