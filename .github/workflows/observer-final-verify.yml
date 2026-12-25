@@ -1,0 +1,100 @@
+name: Final migration verification (read-only)
+
+on:
+  push:
+    branches: [observer-gpt-vps-diagnostic]
+    paths: ['.github/workflows/observer-final-verify.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+      VPS_PORT: ${{ secrets.VPS_PORT }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install sshpass
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
+      - name: Collect read-only verification state
+        run: |
+          set -euo pipefail
+          sshpass -p "$VPS_PASSWORD" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o LogLevel=ERROR -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -s' \
+            > "$RUNNER_TEMP/observer-final-state" <<'REMOTE'
+          ROOT=/opt/emergent/observer-data
+          echo '== fstab =='
+          grep -nE 'srv/data|observer-data|wwwroot/cg-fintech|wwwlogs|www/backup|emergent/Emergent|var/lib/mongo' /etc/fstab 2>/dev/null || true
+          echo '== df =='
+          df -h / /srv/data 2>/dev/null || true
+          echo '== data_mount =='
+          findmnt -no SOURCE,FSTYPE,TARGET --target /srv/data 2>/dev/null || echo 'MISSING'
+          echo '== bind_targets =='
+          for p in /opt/emergent/observer-data /www/wwwroot/cg-fintech.com /www/wwwlogs /www/backup /opt/emergent/Emergent /var/lib/mongo; do printf '%s -> ' "$p"; findmnt -no SOURCE,FSTYPE --target "$p" 2>/dev/null || echo 'MISSING'; done
+          echo '== write_paths_dev =='
+          for p in "$ROOT" /www/wwwroot/cg-fintech.com /www/wwwlogs /www/backup /opt/emergent/Emergent /var/lib/mongo; do printf '%s -> ' "$p"; df -P --output=source "$p" 2>/dev/null | tail -1 || echo MISSING; done
+          echo '== services =='
+          for u in emergent-api observer-api mongod nginx bt site_total show-thumb-api; do printf '%s=' "$u"; systemctl is-active "$u" 2>/dev/null || true; done
+          echo '== quote_pointer =='
+          readlink -f "$ROOT/quote-library-current" 2>/dev/null || true
+          echo '== quote_dirs =='
+          du -sh "$ROOT"/quote-library-* 2>/dev/null || true
+          echo '== quote_marker =='
+          cat "$ROOT/quote-library-current/quote-library.json" 2>/dev/null || echo 'marker_missing'
+          echo '== quote_totals =='
+          printf 'current_bytes='; du -sb "$ROOT/quote-library-current" 2>/dev/null | cut -f1 || echo 0
+          printf 'observer_data_bytes='; du -sb "$ROOT" 2>/dev/null | cut -f1 || echo 0
+          echo '== grant_file =='
+          ls -la "$ROOT/.quote-release-access.json" 2>/dev/null || echo 'absent (revoked)'
+          echo '== release_stage_dirs =='
+          ls -1d "$ROOT"/.quote-release-* 2>/dev/null || echo 'none'
+          echo '== stale_prev =='
+          find /www /opt/emergent /var/lib -maxdepth 3 -name '*.prev' -print 2>/dev/null || true
+          echo '== recompute_evidence =='
+          /opt/emergent/observer-venv/bin/python - <<'PY'
+          import sqlite3, glob, os, json, datetime
+          root = '/opt/emergent/observer-data'
+          rows = []
+          for f in sorted(glob.glob(os.path.join(root, 'owner-*.sqlite3'))):
+              db = sqlite3.connect('file:%s?mode=ro' % f, uri=True)
+              db.row_factory = sqlite3.Row
+              try:
+                  jobs = db.execute("SELECT state,COUNT(*) c FROM report_jobs GROUP BY state").fetchall()
+                  revs = db.execute("SELECT COUNT(*) c FROM site_quote_revisions").fetchone()
+                  latest = db.execute("SELECT MAX(updated_at) m FROM report_jobs").fetchone()
+                  pend = db.execute("SELECT COUNT(*) c FROM report_jobs WHERE state IN ('queued','running')").fetchone()
+                  rows.append((os.path.basename(f), dict((r['state'], r['c']) for r in jobs), revs['c'], latest['m'], pend['c']))
+              except sqlite3.Error as e:
+                  rows.append((os.path.basename(f), 'ERR:%s' % e, None, None, None))
+              finally:
+                  db.close()
+          for name, jobs, revs, latest, pend in rows:
+              print('%s jobs=%s revisions=%s latest=%s pending=%s' % (name, jobs, revs, latest, pend))
+          if not rows:
+              print('no owner databases')
+          PY
+          echo '== health =='
+          for url in http://127.0.0.1:8000/api/health http://127.0.0.1:8787/api/observer/health; do printf '%s ' "$url"; curl -s -o /dev/null -w '%{http_code}\n' --max-time 8 "$url" 2>/dev/null || echo ERR; done
+          for url in https://www.cg-fintech.com/ https://www.cg-fintech.com/api/observer/health; do printf '%s ' "$url"; curl -s -o /dev/null -w '%{http_code}\n' --max-time 12 "$url" 2>/dev/null || echo ERR; done
+          REMOTE
+      - name: Publish verification report
+        if: always()
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin observer-deploy-report
+          git checkout -B observer-deploy-report origin/observer-deploy-report
+          mkdir -p docs/deploy-reports
+          result="docs/deploy-reports/observer-final-verify-${GITHUB_RUN_ID}.txt"
+          cp "$RUNNER_TEMP/observer-final-state" "$result" || printf 'state=unavailable\n' > "$result"
+          cat "$result"
+          git add -- "$result"
+          git commit -m 'chore: observer final verification state'
+          git push origin observer-deploy-report
