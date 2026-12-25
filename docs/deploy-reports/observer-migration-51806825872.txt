@@ -1,0 +1,314 @@
+== lsblk ==
+NAME   FSTYPE  LABEL  UUID                                 MOUNTPOINT
+sr0    iso9660 cidata 2026-12-25-23-05-43-00               
+vda                                                        
+└─vda1 xfs            395b9844-e404-4857-afbb-c6edccaf72f3 /
+vdb                                                        
+└─vdb1 ext4           6940f20b-9d5f-400c-8937-c3ee267a2cc6 
+== blkid ==
+/dev/vda1: UUID="395b9844-e404-4857-afbb-c6edccaf72f3" BLOCK_SIZE="512" TYPE="xfs" PARTUUID="6368bc3b-01"
+/dev/vdb1: UUID="6940f20b-9d5f-400c-8937-c3ee267a2cc6" BLOCK_SIZE="4096" TYPE="ext4" PARTUUID="e2904a89-01"
+/dev/sr0: BLOCK_SIZE="2048" UUID="2026-12-25-23-05-43-00" LABEL="cidata" TYPE="iso9660"
+== findmnt ==
+/sys sysfs sysfs
+/proc proc proc
+/dev devtmpfs devtmpfs
+/sys/kernel/security securityfs securityfs
+/dev/shm tmpfs tmpfs
+/dev/pts devpts devpts
+/run tmpfs tmpfs
+/sys/fs/cgroup tmpfs tmpfs
+/sys/fs/cgroup/systemd cgroup cgroup
+/sys/fs/pstore pstore pstore
+/sys/fs/bpf bpf bpf
+/sys/fs/cgroup/blkio cgroup cgroup
+/sys/fs/cgroup/net_cls,net_prio cgroup cgroup
+/sys/fs/cgroup/freezer cgroup cgroup
+/sys/fs/cgroup/perf_event cgroup cgroup
+/sys/fs/cgroup/cpu,cpuacct cgroup cgroup
+/sys/fs/cgroup/memory cgroup cgroup
+/sys/fs/cgroup/hugetlb cgroup cgroup
+/sys/fs/cgroup/pids cgroup cgroup
+/sys/fs/cgroup/cpuset cgroup cgroup
+/sys/fs/cgroup/rdma cgroup cgroup
+/sys/fs/cgroup/devices cgroup cgroup
+/sys/kernel/tracing none tracefs
+/sys/kernel/config configfs configfs
+/ /dev/vda1 xfs
+/var/lib/nfs/rpc_pipefs rpc_pipefs rpc_pipefs
+/dev/hugepages hugetlbfs hugetlbfs
+/sys/kernel/debug debugfs debugfs
+/dev/mqueue mqueue mqueue
+/proc/sys/fs/binfmt_misc systemd-1 autofs
+/proc/sys/fs/binfmt_misc binfmt_misc binfmt_misc
+/run/user/0 tmpfs tmpfs
+== df ==
+Filesystem      Size  Used Avail Use% Mounted on
+devtmpfs        346M     0  346M   0% /dev
+tmpfs           386M   16K  386M   1% /dev/shm
+tmpfs           386M   11M  376M   3% /run
+tmpfs           386M     0  386M   0% /sys/fs/cgroup
+/dev/vda1        15G   12G  3.8G  75% /
+tmpfs            78M     0   78M   0% /run/user/0
+== vdb_probe ==
+probe_mounted=yes
+probe_entries=1
+total 20
+drwxr-xr-x  3 root root  4096 Dec 12 17:43 .
+drwxr-xr-x. 3 root root    23 Dec 25 23:25 ..
+drwx------  2 root root 16384 Dec 12 17:43 lost+found
+20K	/mnt/vdb-probe
+== services_running ==
+atd.service
+auditd.service
+bt.service
+chronyd.service
+crond.service
+dbus.service
+emergent-api.service
+getty@tty1.service
+gssproxy.service
+irqbalance.service
+mongod.service
+NetworkManager.service
+nginx.service
+observer-api.service
+polkit.service
+postfix.service
+qemu-guest-agent.service
+rngd.service
+rpcbind.service
+rsyslog.service
+serial-getty@ttyS0.service
+show-thumb-api.service
+site_total.service
+sshd.service
+systemd-journald.service
+systemd-logind.service
+systemd-udevd.service
+tuned.service
+user@0.service
+== unit_observer_api ==
+# /etc/systemd/system/observer-api.service
+[Unit]
+Description=Observer site API (FastAPI)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/emergent/Emergent/Emergent/observer
+EnvironmentFile=/opt/emergent/observer-api.env
+ExecStart=/opt/emergent/observer-venv/bin/uvicorn site_server:app --host 127.0.0.1 --port 8787 --workers 1
+Restart=always
+RestartSec=2
+User=root
+
+[Install]
+WantedBy=multi-user.target
+== unit_emergent_api ==
+# /etc/systemd/system/emergent-api.service
+[Unit]
+Description=Emergent FastAPI
+After=network.target mongod.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/emergent/Emergent/Emergent/backend
+EnvironmentFile=/opt/emergent/Emergent/Emergent/backend/.env
+ExecStart=/opt/emergent/Emergent/Emergent/backend/.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=2
+User=root
+
+[Install]
+WantedBy=multi-user.target
+== unit_mongod ==
+# /usr/lib/systemd/system/mongod.service
+[Unit]
+Description=MongoDB Database Server
+Documentation=https://docs.mongodb.org/manual
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mongod
+Group=mongod
+Environment="OPTIONS=-f /etc/mongod.conf"
+Environment="MONGODB_CONFIG_OVERRIDE_NOFORK=1"
+EnvironmentFile=-/etc/sysconfig/mongod
+ExecStart=/usr/bin/mongod $OPTIONS
+RuntimeDirectory=mongodb
+# file size
+LimitFSIZE=infinity
+# cpu time
+LimitCPU=infinity
+# virtual memory size
+LimitAS=infinity
+# open files
+LimitNOFILE=64000
+# processes/threads
+LimitNPROC=64000
+# locked memory
+LimitMEMLOCK=infinity
+# total threads (user+kernel)
+TasksMax=infinity
+TasksAccounting=false
+# Recommended limits for mongod as specified in
+# https://docs.mongodb.com/manual/reference/ulimit/#recommended-ulimit-settings
+
+[Install]
+WantedBy=multi-user.target
+== opt_emergent ==
+total 8
+drwxr-xr-x   5 root root   88 Dec 10 00:18 .
+drwxr-xr-x.  4 root root   40 Sep 25 00:21 ..
+drwxr-xr-x  11 root root  221 Nov 13 15:03 Emergent
+-rw-------   1 root root  557 Dec 25 21:28 observer-api.env
+drwx------   4 root root 4096 Dec 25 23:25 observer-data
+drwxr-xr-x   5 root root   74 Dec 10 00:14 observer-venv
+== env_files ==
+-rw------- 1 root root 557 Dec 25 21:28 /opt/emergent/observer-api.env
+== env_search ==
+/opt/emergent/Emergent/Emergent/backend/.env
+/opt/emergent/observer-api.env
+/opt/show-thumb/game/backend/.env
+== env_keys ==
+-- /opt/emergent/Emergent/Emergent/backend/.env
+MONGO_URL=<redacted>
+MONGO_DB_NAME=<redacted>
+DB_URI=<redacted>
+DB_NAME=<redacted>
+ADMIN_TOKEN=<redacted>
+COS_BUCKET=<redacted>
+COS_REGION=<redacted>
+COS_SECRET_ID=<redacted>
+COS_SECRET_KEY=<redacted>
+COS_PREFIX=<redacted>
+-- /opt/emergent/observer-api.env
+OBSERVER_SITE_DATA=<redacted>
+OBSERVER_PUBLIC_CATALOG=<redacted>
+OBSERVER_SITE_ORIGIN=<redacted>
+ADMIN_TOKEN=<redacted>
+
+OPENAI_API_KEY=<redacted>
+
+OBSERVER_OPENAI_MODEL=<redacted>
+
+OBSERVER_SEED_API_KEY=<redacted>
+-- /opt/show-thumb/game/backend/.env
+# Show-thumb backend V1.0 env (V1.0 no-op)
+== www ==
+total 1050124
+drwxr-xr-x   7 root root        135 Aug  9 23:47 .
+dr-xr-xr-x. 20 root root        288 Dec 10 15:40 ..
+drw-------   2 root root          6 Aug  9 23:46 .Recycle_bin
+drw-------   6 root root         83 Aug 10 02:10 backup
+-rw-r--r--   1 root root          5 Aug  9 23:43 disk.pl
+-rw-r--r--   1 root root     532480 Aug  9 23:47 reserve_space.pl
+drwxr-xr-x  18 root root        295 Oct 18 04:55 server
+-rw-r--r--   1 root root 1074790400 Aug  9 23:39 swap
+drwx-----x  12 www  www         280 Oct 18 04:55 wwwlogs
+drwxr-xr-x   4 root root         43 Aug 10 02:02 wwwroot
+== wwwroot ==
+total 0
+drwxr-xr-x 4 root root  43 Aug 10 02:02 .
+drwxr-xr-x 7 root root 135 Aug  9 23:47 ..
+drwxr-xr-x 6 www  www  194 Sep 25 00:44 cg-fintech.com
+drwxr-xr-x 2 root root   6 Aug 10 00:25 default
+== nginx_directives ==
+13:    include /www/server/panel/vhost/nginx/tcp/*.conf;
+25:        include       mime.types;
+28:		include proxy.conf;
+33:        server_names_hash_bucket_size 512;
+72:        listen 888;
+73:        server_name phpmyadmin;
+75:        root  /www/server/phpmyadmin;
+78:        include enable-php.conf;
+97:include /www/server/panel/vhost/nginx/*.conf;
+203:proxy_temp_path /www/server/nginx/proxy_temp_dir;
+221:            include fastcgi.conf;
+255:    listen 80;
+256:    server_name _;
+258:    root /www/server/nginx/html;
+317:    listen 80;
+318:    listen 443 ssl;
+320:    server_name cg-fintech.com www.cg-fintech.com;
+322:    root /www/wwwroot/cg-fintech.com;
+325:    include /www/server/panel/vhost/nginx/well-known/cg-fintech.com.conf;
+327:    include /www/server/panel/vhost/nginx/extension/cg-fintech.com/*.conf;
+339:        proxy_pass http://127.0.0.1:8787;
+342:      proxy_pass http://127.0.0.1:8000;
+382:    include enable-php-00.conf;
+386:    include /www/server/panel/vhost/rewrite/cg-fintech.com.conf;
+431:        alias /www/wwwroot/cg-fintech.com/game/;
+447:        proxy_pass http://127.0.0.1:8001;
+458:        proxy_pass http://127.0.0.1:8001;
+521:    listen 80;
+522:    server_name 127.0.0.1;
+530:        include fastcgi_params;
+535:        include fastcgi_params;
+540:        include fastcgi_params;
+545:        include fastcgi_params;
+550:        include fastcgi_params;
+555:        include fastcgi_params;
+560:        include fastcgi_params;
+565:        include fastcgi_params;
+570:        include fastcgi_params;
+575:        include fastcgi_params;
+580:        include fastcgi_params;
+585:        include fastcgi_params;
+590:        include fastcgi_params;
+595:        include fastcgi_params;
+600:        include fastcgi_params;
+605:        include fastcgi_params;
+610:        include fastcgi_params;
+== docker ==
+docker_absent
+== emergent_tree ==
+total 20
+drwxr-xr-x 11 root root  221 Nov 13 15:03 .
+drwxr-xr-x  5 root root   88 Dec 10 00:18 ..
+drwxr-xr-x  8 root root  198 Dec 25 21:28 .git
+drwxr-xr-x  3 root root   23 Aug 10 01:00 .github
+-rw-r--r--  1 root root  733 Nov 13 15:03 .gitignore
+drwxr-xr-x  4 root root   36 Nov 13 15:03 .trae
+drwxr-xr-x  2 root root   26 Aug 10 01:00 .vercel
+-rw-r--r--  1 root root   46 Aug 10 01:00 .vercelignore
+drwxr-xr-x  9 root root  200 Dec 10 00:14 Emergent
+-rw-r--r--  1 root root  671 Aug 10 01:00 README.md
+drwxr-xr-x  3 root root   56 Aug 10 01:00 deploy-test
+drwxr-xr-x  2 root root  106 Dec 10 00:14 docs
+drwxr-xr-x  5 root root 4096 Nov 13 15:03 game
+drwxr-xr-x  5 root root  240 Aug 10 01:00 legacy_ai_web_test
+-rw-r--r--  1 root root   61 Aug 10 01:00 vercel.json
+== observer_data_dirs ==
+total 15836
+drwx------ 4 root root    4096 Dec 25 23:25 .
+drwxr-xr-x 5 root root      88 Dec 10 00:18 ..
+drwx------ 3 root root      56 Dec 10 13:41 .quote-release-20261210-reference-v1
+-rw-r--r-- 1 root root 2048000 Dec 25 21:28 owner-1.sqlite3
+-rw-r--r-- 1 root root 7639040 Dec 25 21:28 owner-3.sqlite3
+-rw-r--r-- 1 root root 2273280 Dec 25 21:28 owner-4.sqlite3
+-rw------- 1 root root 3784766 Dec 25 21:28 public-catalog.json
+drwx------ 2 root root    8192 Dec 10 13:42 quote-library-4db7d8f7330e814bcdaf
+lrwxrwxrwx 1 root root      62 Dec 10 13:41 quote-library-current -> /opt/emergent/observer-data/quote-library-4db7d8f7330e814bcdaf
+-rw-r--r-- 1 root root  450560 Dec 25 18:49 website.sqlite3
+== opt_sizes ==
+381M	/opt/emergent/Emergent
+4.0K	/opt/emergent/observer-api.env
+2.4G	/opt/emergent/observer-data
+126M	/opt/emergent/observer-venv
+== fstab ==
+
+#
+# /etc/fstab
+# Created by anaconda on Tue Jan 25 20:03:39 2022
+#
+# Accessible filesystems, by reference, are maintained under '/dev/disk/'.
+# See man pages fstab(5), findfs(8), mount(8) and/or blkid(8) for more info.
+#
+# After editing this file, run 'systemctl daemon-reload' to update systemd
+# units generated from this file.
+#
+UUID=395b9844-e404-4857-afbb-c6edccaf72f3 /                       xfs     defaults        0 0
+/www/swap    swap    swap    defaults    0 0
