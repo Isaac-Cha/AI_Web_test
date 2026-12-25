@@ -37,7 +37,15 @@ jobs:
           print('storage_free=' + str(usage.free))
           PY
           echo '== df_h =='
-          df -h / /opt/emergent/observer-data 2>/dev/null || true
+          df -h 2>/dev/null || true
+          echo '== lsblk =='
+          lsblk -f 2>/dev/null || true
+          echo '== fdisk =='
+          fdisk -l 2>/dev/null || true
+          echo '== services =='
+          for unit in nginx mongod emergent-api observer-api; do printf '%s=' "$unit"; systemctl is-enabled "$unit" 2>/dev/null || true; done
+          echo '== fstab =='
+          cat /etc/fstab 2>/dev/null || true
           echo '== root_top =='
           timeout 240 du -x -h --max-depth=1 / 2>/dev/null | sort -h | tail -30 || true
           echo '== opt_emergent =='
