@@ -1,0 +1,96 @@
+name: Clean residual rollback copies (migration)
+
+on:
+  push:
+    branches: [observer-gpt-vps-diagnostic]
+    paths: ['.github/workflows/observer-cleanup-residual.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+      VPS_PORT: ${{ secrets.VPS_PORT }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install sshpass
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
+      - name: Remove residual rollback copies and report state
+        run: |
+          set -euo pipefail
+          sshpass -p "$VPS_PASSWORD" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o LogLevel=ERROR -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -s' \
+            > "$RUNNER_TEMP/observer-cleanup-state" <<'REMOTE'
+          ROOT=/opt/emergent/observer-data
+          CURRENT=$(readlink -f "$ROOT/quote-library-current" 2>/dev/null || true)
+          echo "active_library=$CURRENT"
+          echo '== df_before =='
+          df -h / /srv/data 2>/dev/null || true
+
+          echo '== remove_prev_copies =='
+          for p in /www/wwwroot/cg-fintech.com.prev /opt/emergent/observer-data.prev /www/wwwlogs.prev /www/backup.prev /opt/emergent/Emergent.prev /var/lib/mongo.prev; do
+            if [ -e "$p" ]; then
+              chattr -i -R "$p" 2>/dev/null || true
+              if rm -rf "$p"; then echo "removed $p"; else echo "FAILED $p"; fi
+            fi
+          done
+          echo '-- remaining_prev --'
+          find /www /opt/emergent /var/lib -maxdepth 3 -name '*.prev' -print 2>/dev/null || true
+
+          echo '== remove_old_quote_libraries =='
+          for d in "$ROOT"/quote-library-*; do
+            [ -e "$d" ] || continue
+            base=$(basename "$d")
+            case "$base" in
+              quote-library-current) echo "keep symlink $d"; continue ;;
+              quote-library-*) ;;
+              *) continue ;;
+            esac
+            real=$(readlink -f "$d" 2>/dev/null || true)
+            if [ -n "$CURRENT" ] && [ "$real" = "$CURRENT" ]; then echo "keep active $d"; continue; fi
+            if rm -rf "$d"; then echo "removed $d"; else echo "FAILED $d"; fi
+          done
+
+          echo '== remove_release_stage_dirs =='
+          for s in "$ROOT"/.quote-release-*; do
+            [ -e "$s" ] || continue
+            if rm -rf "$s"; then echo "removed $s"; else echo "FAILED $s"; fi
+          done
+
+          echo '== post_checks =='
+          echo '-- quote_pointer --'
+          readlink -f "$ROOT/quote-library-current" 2>/dev/null || true
+          echo '-- quote_dirs --'
+          du -sh "$ROOT"/quote-library-* 2>/dev/null || true
+          echo '-- observer_data_bytes --'
+          du -sb "$ROOT" 2>/dev/null | cut -f1 || echo 0
+          echo '-- df_after --'
+          df -h / /srv/data 2>/dev/null || true
+          echo '-- services --'
+          for u in emergent-api observer-api mongod nginx bt site_total show-thumb-api; do printf '%s=' "$u"; systemctl is-active "$u" 2>/dev/null || true; done
+          echo '-- health --'
+          for url in http://127.0.0.1:8000/api/health http://127.0.0.1:8787/api/observer/health; do printf '%s ' "$url"; curl -s -o /dev/null -w '%{http_code}\n' --max-time 8 "$url" 2>/dev/null || echo ERR; done
+          for url in https://www.cg-fintech.com/ https://www.cg-fintech.com/api/observer/health; do printf '%s ' "$url"; curl -s -o /dev/null -w '%{http_code}\n' --max-time 12 "$url" 2>/dev/null || echo ERR; done
+          REMOTE
+      - name: Publish cleanup report
+        if: always()
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin observer-deploy-report
+          git checkout -B observer-deploy-report origin/observer-deploy-report
+          mkdir -p docs/deploy-reports
+          result="docs/deploy-reports/observer-cleanup-residual-${GITHUB_RUN_ID}.txt"
+          cp "$RUNNER_TEMP/observer-cleanup-state" "$result" || printf 'state=unavailable\n' > "$result"
+          cat "$result"
+          git add -- "$result"
+          git commit -m 'chore: observer residual cleanup state'
+          git push origin observer-deploy-report
