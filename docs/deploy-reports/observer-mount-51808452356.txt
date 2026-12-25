@@ -1,0 +1,88 @@
+== host ==
+C202608092267825
+ 23:39:12 up 32 min,  0 users,  load average: 0.46, 0.13, 0.08
+== before lsblk ==
+NAME   FSTYPE  LABEL  UUID                                 MOUNTPOINT
+sr0    iso9660 cidata 2026-12-25-23-05-43-00               
+vda                                                        
+└─vda1 xfs            395b9844-e404-4857-afbb-c6edccaf72f3 /
+vdb                                                        
+└─vdb1 ext4           6940f20b-9d5f-400c-8937-c3ee267a2cc6 
+== before df ==
+Filesystem      Size  Used Avail Use% Mounted on
+devtmpfs        346M     0  346M   0% /dev
+tmpfs           386M   16K  386M   1% /dev/shm
+tmpfs           386M   11M  376M   3% /run
+tmpfs           386M     0  386M   0% /sys/fs/cgroup
+/dev/vda1        15G   12G  3.8G  75% /
+tmpfs            78M     0   78M   0% /run/user/0
+== guard device ==
+vdb1_type=ext4
+vdb1_uuid=6940f20b-9d5f-400c-8937-c3ee267a2cc6
+== guard not mounted ==
+== guard fstab ==
+== filesystem check (read-only) ==
+fsck from util-linux 2.32.1
+e2fsck 1.45.6 (20-Mar-2020)
+/dev/vdb1: clean, 11/3276800 files, 284558/13107168 blocks
+== mount ==
+entries_after_mount=1
+total 20
+drwxr-xr-x  3 root root  4096 Dec 12 17:43 .
+drwxr-xr-x. 3 root root    18 Dec 25 23:39 ..
+drwx------  2 root root 16384 Dec 12 17:43 lost+found
+== fstab update ==
+== after df ==
+Filesystem      Size  Used Avail Use% Mounted on
+devtmpfs        346M     0  346M   0% /dev
+tmpfs           386M   16K  386M   1% /dev/shm
+tmpfs           386M   11M  376M   3% /run
+tmpfs           386M     0  386M   0% /sys/fs/cgroup
+/dev/vda1        15G   12G  3.8G  75% /
+tmpfs            78M     0   78M   0% /run/user/0
+/dev/vdb1        49G   24K   47G   1% /srv/data
+== after findmnt ==
+TARGET    SOURCE    FSTYPE OPTIONS
+/srv/data /dev/vdb1 ext4   rw,relatime
+== fstab tail ==
+#
+UUID=395b9844-e404-4857-afbb-c6edccaf72f3 /                       xfs     defaults        0 0
+/www/swap    swap    swap    defaults    0 0
+UUID=6940f20b-9d5f-400c-8937-c3ee267a2cc6 /srv/data ext4 defaults 0 2
+== selinux ==
+Disabled
+== new disk label ==
+drwxr-xr-x 3 root root ? 4096 Dec 12 17:43 /srv/data
+== sizes for planning ==
+2.4G	/opt/emergent/observer-data
+381M	/opt/emergent/Emergent
+126M	/opt/emergent/observer-venv
+102M	/www/wwwroot/cg-fintech.com
+111M	/www/wwwlogs
+162M	/www/backup
+0	/www/server/nginx/proxy_temp_dir
+4.0K	/www/wwwroot/cg-fintech.com/404.html
+4.0K	/www/wwwroot/cg-fintech.com/asset-manifest.json
+4.0K	/www/wwwroot/cg-fintech.com/index.html
+4.0K	/www/wwwroot/cg-fintech.com/robots.txt
+4.0K	/www/wwwroot/cg-fintech.com/sitemap.xml
+980K	/www/wwwroot/cg-fintech.com/img
+1.9M	/www/wwwroot/cg-fintech.com/game
+99M	/www/wwwroot/cg-fintech.com/static
+== root top ==
+0	/.Recycle_bin
+0	/media
+0	/mnt
+0	/srv
+4.0K	/patch
+12K	/home
+20K	/tmp
+42M	/etc
+303M	/root
+382M	/boot
+1017M	/var
+2.5G	/www
+3.4G	/opt
+3.5G	/usr
+11G	/
+MOUNT_PHASE=ok
