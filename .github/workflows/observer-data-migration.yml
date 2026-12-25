@@ -1,0 +1,106 @@
+name: Observer data disk migration
+
+# Phase 1: read-only inventory of disks, services, nginx and persistent paths.
+
+on:
+  push:
+    branches: [observer-gpt-vps-diagnostic]
+    paths: ['.github/workflows/observer-data-migration.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+      VPS_PORT: ${{ secrets.VPS_PORT }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read-only server inventory
+        shell: bash
+        run: |
+          set -uo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
+          sshpass -p "$VPS_PASSWORD" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o LogLevel=ERROR -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -s' \
+            > "$RUNNER_TEMP/inventory.txt" 2>&1 <<'REMOTE'
+          set -uo pipefail
+          redact() {
+            sed -E -e 's#(://[^:/@[:space:]]+:)[^@[:space:]]+@#\1<redacted>@#g' \
+                   -e 's/(TOKEN|KEY|SECRET|PASSWORD|PASSWD|BEARER|URI|DSN|CONN)=.*/\1=<redacted>/Ig'
+          }
+          echo '== lsblk =='
+          lsblk -f 2>/dev/null
+          echo '== blkid =='
+          blkid 2>/dev/null
+          echo '== findmnt =='
+          findmnt -rno TARGET,SOURCE,FSTYPE 2>/dev/null
+          echo '== df =='
+          df -h 2>/dev/null
+          echo '== vdb_probe =='
+          mkdir -p /mnt/vdb-probe
+          if mount -o ro /dev/vdb1 /mnt/vdb-probe 2>/dev/null; then
+            echo 'probe_mounted=yes'
+            echo "probe_entries=$(ls -A /mnt/vdb-probe 2>/dev/null | wc -l)"
+            ls -la /mnt/vdb-probe 2>/dev/null | head -30
+            du -sh /mnt/vdb-probe 2>/dev/null
+            umount /mnt/vdb-probe 2>/dev/null
+          else
+            echo 'probe_mounted=no'
+          fi
+          echo '== services_running =='
+          systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null | awk '{print $1}'
+          echo '== unit_observer_api =='
+          systemctl cat observer-api 2>/dev/null | redact
+          echo '== unit_emergent_api =='
+          systemctl cat emergent-api 2>/dev/null | redact
+          echo '== unit_mongod =='
+          systemctl cat mongod 2>/dev/null | redact
+          echo '== opt_emergent =='
+          ls -la /opt/emergent 2>/dev/null
+          echo '== env_files =='
+          ls -la /opt/emergent/*.env 2>/dev/null
+          echo '== env_search =='
+          find /opt /www -maxdepth 5 \( -name '.env' -o -name '*.env' \) 2>/dev/null | head -40
+          echo '== env_keys =='
+          for f in $(find /opt /www -maxdepth 5 \( -name '.env' -o -name '*.env' \) 2>/dev/null); do
+            echo "-- $f"; sed -E 's/=.*/=<redacted>/' "$f" 2>/dev/null
+          done
+          echo '== www =='
+          ls -la /www 2>/dev/null
+          echo '== wwwroot =='
+          ls -la /www/wwwroot 2>/dev/null
+          echo '== nginx_directives =='
+          nginx -T 2>/dev/null | grep -nE '^\s*(root|alias|proxy_pass|server_name|listen|include|client_body_temp_path|fastcgi_temp_path|proxy_temp_path)' | redact | head -100
+          echo '== docker =='
+          if command -v docker >/dev/null 2>&1; then docker ps -a --format '{{.Names}} | {{.Image}} | {{.Status}}' 2>/dev/null; else echo 'docker_absent'; fi
+          echo '== emergent_tree =='
+          ls -la /opt/emergent/Emergent 2>/dev/null
+          echo '== observer_data_dirs =='
+          ls -la /opt/emergent/observer-data 2>/dev/null
+          echo '== opt_sizes =='
+          du -sh /opt/emergent/* 2>/dev/null
+          echo '== fstab =='
+          cat /etc/fstab 2>/dev/null
+          REMOTE
+      - name: Save inventory
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin observer-deploy-report
+          git checkout -B observer-deploy-report origin/observer-deploy-report
+          mkdir -p docs/deploy-reports
+          result="docs/deploy-reports/observer-migration-${GITHUB_RUN_ID}.txt"
+          if [ -s "$RUNNER_TEMP/inventory.txt" ]; then cp "$RUNNER_TEMP/inventory.txt" "$result"; else printf 'inventory=unavailable\n' > "$result"; fi
+          cat "$result"
+          git add -- "$result"
+          git commit -m 'chore: observer migration inventory'
+          git push origin observer-deploy-report
