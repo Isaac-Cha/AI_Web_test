@@ -19,7 +19,7 @@ except ImportError:
 from quote_partitions import QuotePartitions, reference_path
 from storage import DAY, as_date, as_time, day_number, market_key, rows, time_key
 
-RISK_VERSION = 7
+RISK_VERSION = 11
 MINUTE = 60_000
 MAX_TICK_GAP = 30_000
 QUOTE_COVERAGE_NOTES = frozenset(("持仓区间报价不完整", "部分持仓片段无逐笔报价"))
@@ -141,6 +141,18 @@ class QuoteReader:
         self.logged_errors = set()
         self.read_days = 0
 
+    @staticmethod
+    def clock_offset(link, day):
+        offsets = link.get("clock_days")
+        if offsets is None:
+            return link["offset_ms"], False
+        if day in offsets:
+            return offsets[day], False
+        nearby = [offset for known_day, offset in offsets.items() if abs(known_day - day) <= 7]
+        if nearby and len(set(nearby)) == 1:
+            return nearby[0], True
+        return None, False
+
     def minute_available(self, symbol):
         family = market_key(symbol)
         return bool(self.minute_symbols.get(family) or any(
@@ -189,10 +201,10 @@ class QuoteReader:
                 incomplete = [i for i, (window, tape, _) in enumerate(sections) if not self._continuous(tape[0], [window])]
                 if not incomplete:
                     break
-                offsets = link.get("clock_days")
-                offset = offsets.get(day) if offsets is not None else link["offset_ms"]
+                offset, inferred_offset = self.clock_offset(link, day)
                 if offset is None:
                     continue
+                source = link["source"] + (" · 邻近日期时差一致" if inferred_offset else "")
                 try:
                     fallback = read(source_db, link["quote_account"], link["quote_symbol"], offset,
                                     [sections[i][0] for i in incomplete], link.get("partitions"))
@@ -221,11 +233,11 @@ class QuoteReader:
                             supplemented = tuple(list(column) for column in zip(*merged))
                             score = self._coverage_score(supplemented[0], [window])
                             if score > base_score and score >= candidate_score:
-                                source = "、".join(dict.fromkeys((sections[i][2], link["source"])))
-                                sections[i] = (window, supplemented, source)
+                                combined_source = "、".join(dict.fromkeys((sections[i][2], source)))
+                                sections[i] = (window, supplemented, combined_source)
                                 continue
                     if candidate_score > base_score:
-                        sections[i] = (window, candidate, link["source"])
+                        sections[i] = (window, candidate, source)
             self.sources[key] = "、".join(dict.fromkeys(source for _, tape, source in sections if tape[0])) or None
             time, bid, ask = ([value for _, tape, _ in sections for value in tape[i]] for i in range(3))
             self.gaps[key] = [right for left, right in zip(time, time[1:]) if right - left > MAX_TICK_GAP]
@@ -261,8 +273,7 @@ class QuoteReader:
                 read(self.db, self.account, name, 0)
             for name in sorted(self.reference_symbols[family], key=lambda name: name != symbol):
                 for link, db in self.references[name]:
-                    offsets = link.get("clock_days")
-                    offset = offsets.get(day) if offsets is not None else link["offset_ms"]
+                    offset, _ = self.clock_offset(link, day)
                     if link.get("has_minutes") and offset is not None:
                         read(db, link["quote_account"], link["quote_symbol"], offset)
             self.minutes[key] = bars
@@ -527,13 +538,35 @@ def evaluate_portfolio(selected, tapes, sources, dynamic_symbols, reader=None, d
         priced += 1
         stamp, floating = mark
         if best is None or floating < best["floating"]:
-            orders = sum(state[0] for sides in exposure.values() for state in sides.values())
+            positions = []
+            for batch, _, _ in selected:
+                for trade in batch.trades:
+                    if trade["opened"] > stamp or (trade["closed"] is not None and stamp >= trade["closed"]):
+                        continue
+                    times, bids, asks = tapes[trade["symbol"]]
+                    quote_index = bisect_right(times, stamp) - 1
+                    if quote_index < 0 or stamp - times[quote_index] > MAX_TICK_GAP:
+                        continue
+                    bid, ask = bids[quote_index], asks[quote_index]
+                    price = bid if trade["side"] == "buy" else ask
+                    scale = (trade["contract"] or 0) * (trade["conversion"] or 0)
+                    pnl = ((price - trade["entry"]) if trade["side"] == "buy"
+                           else (trade["entry"] - price)) * trade["lots"] * scale
+                    if trade["symbol"] in dynamic_symbols:
+                        pnl /= bid
+                    positions.append(dict(batch=trade["ticket"], symbol=trade["symbol"], side=trade["side"],
+                                          orders=1, lots=trade["lots"], cumulative_lots=trade["lots"],
+                                          value=max(0.0, -pnl), floating=pnl, at=as_time(stamp), priced=1,
+                                          segments=1, quote_covered=True, quote_source=sources.get(trade["symbol"])))
+            positions.sort(key=lambda row: (-row["value"], row["batch"]))
+            orders = len(positions)
             lots = fsum(state[1] for sides in exposure.values() for state in sides.values())
             symbols = sorted(exposure)
             best = dict(batch="持仓组合", symbol="、".join(symbols), orders=orders, lots=lots,
                         cumulative_lots=lots, floating=floating, value=max(0.0, -floating), at=as_time(stamp),
                         precision="m1" if minute_peak else "tick",
-                        quote_source="、".join(dict.fromkeys(sources[symbol] for symbol in symbols if sources[symbol])))
+                        quote_source="、".join(dict.fromkeys(sources[symbol] for symbol in symbols if sources[symbol])),
+                        details=positions)
     if best:
         best["used_m1"] = used_m1
     return best, priced, processed
@@ -553,28 +586,36 @@ def observed_account(db, account, start, stop):
 
 
 def merged_windows(selected):
-    windows = []
-    for first, last in sorted((parts[0][0], parts[-1][1]) for _, parts, _ in selected):
-        if windows and first <= windows[-1][1]:
-            windows[-1] = windows[-1][0], max(last, windows[-1][1])
+    windows = sorted((first, last) for _, parts, _ in selected for first, last, *_ in parts)
+    merged = []
+    for first, last in windows:
+        if merged and first <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(last, merged[-1][1])
         else:
-            windows.append((first, last))
-    return windows
+            merged.append((first, last))
+    return merged
 
 
 def infer_usd_valuation(trades, currency):
     factors = defaultdict(list)
-    if currency != "USD":
+    # Settled profit is already in deposit units, including US cents. Do not
+    # convert it again or assume that a cent account uses standard lots.
+    if currency not in ("USD", "USC"):
         return {}
+    settlements = defaultdict(list)
     for trade in trades:
         symbol = trade["symbol"]
         base = market_key(symbol)
-        if base not in ("EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDJPY", "XAUUSD", "BTCUSD"):
+        if base not in ("EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDJPY", "XAUUSD", "BTCUSD", "ETHUSD", "XTIUSD"):
+            continue
+        if base == "USDJPY" and currency != "USD":
             continue
         if trade["closed"] is None or not trade["exit"] or not trade["profit"]:
             continue
         direction = 1 if trade["side"] == "buy" else -1
         size = (trade["exit"] - trade["entry"]) * direction * trade["lots"]
+        if size and base != "USDJPY":
+            settlements[symbol].append((size, trade["profit"]))
         min_move = {"XAUUSD": .35, "BTCUSD": .35, "USDJPY": .01}.get(base, .00005)
         min_profit = .01 if base == "BTCUSD" else 2
         if abs(trade["exit"] - trade["entry"]) < min_move or abs(trade["profit"]) < min_profit or trade["profit"] * size <= 0:
@@ -595,6 +636,15 @@ def infer_usd_valuation(trades, currency):
             validated[symbol] = dict(multiplier=value, samples=agreed)
             if dynamic:
                 validated[symbol]["conversion"] = "USDJPY Bid"
+    # Small profits are rounded to the smallest account unit. Require a
+    # unique scale supported by all settlements, including different moves.
+    for symbol, pairs in settlements.items():
+        if symbol in validated or len(pairs) < 5 or len({round(abs(size), 9) for size, _ in pairs}) < 3:
+            continue
+        scales = [10 ** exponent for exponent in range(-2, 9)
+                  if all(abs(size * 10 ** exponent - profit) <= .005001 for size, profit in pairs)]
+        if len(scales) == 1:
+            validated[symbol] = dict(multiplier=scales[0], samples=len(pairs))
     return validated
 
 
@@ -644,6 +694,54 @@ def pending_inputs(details):
             [item for item in pending if item["reason"] in QUOTE_COVERAGE_NOTES])
 
 
+def portfolio_coverage_issues(reader, groups, day):
+    pending, notes = [], []
+    for symbol, items in groups.items():
+        windows = merged_windows(items)
+        times, _, _ = reader.tape(symbol, day, windows)
+        trades = [trade for batch, _, _ in items for trade in batch.trades]
+        for first, last in windows:
+            affected = sum(1 for trade in trades if trade["opened"] < last and
+                           (trade["closed"] is None or trade["closed"] > first))
+            if not affected:
+                continue
+            lo, hi = bisect_left(times, first), bisect_left(times, last)
+            if lo == hi:
+                pending.append(dict(symbol=symbol, reason="缺少持仓区间 Bid / Ask 报价",
+                                    first=as_time(first), last=as_time(last), affected=affected))
+            else:
+                for gap_first, gap_last in reader.uncovered(symbol, day, first, last):
+                    notes.append(dict(symbol=symbol, reason="持仓区间报价不完整",
+                                      first=as_time(gap_first), last=as_time(gap_last), affected=affected))
+        for _, parts, _ in items:
+            for first, last, _, weighted, _ in parts:
+                if weighted is None:
+                    affected = sum(1 for trade in trades if trade["opened"] < last and
+                                   (trade["closed"] is None or trade["closed"] > first) and
+                                   (not trade["contract"] or not trade["conversion"]))
+                    pending.append(dict(symbol=symbol, reason="缺少品种换算参数",
+                                        first=as_time(first), last=as_time(last), affected=affected or 1))
+    def unique(entries):
+        result = {}
+        for item in entries:
+            key = item["symbol"], item["reason"], item["first"], item["last"]
+            result[key] = max(result.get(key, {}).get("affected", 0), item.get("affected", 0))
+            result[key] = dict(symbol=key[0], reason=key[1], first=key[2], last=key[3], affected=result[key])
+        return sorted(result.values(), key=lambda item: (item["symbol"], item["first"], item["reason"]))
+    return unique(pending), unique(notes)
+
+
+def merge_coverage_issues(*groups):
+    result = {}
+    for entries in groups:
+        for item in entries:
+            key = item["symbol"], item["reason"], item["first"], item["last"]
+            current = result.get(key)
+            affected = max((current or {}).get("affected", 0), item.get("affected", 0))
+            result[key] = dict(symbol=key[0], reason=key[1], first=key[2], last=key[3], affected=affected)
+    return sorted(result.values(), key=lambda item: (item["symbol"], item["first"], item["reason"]))
+
+
 def complete_risk_day(day):
     return bool(day.get("batch") and (day.get("quote_coverage") is True or day.get("status") == "已由日价上界核实")
                 and not day.get("pending") and day.get("precision") != "m1")
@@ -674,7 +772,7 @@ def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=
     per_order = fixed_manual or ((count, seconds) == (5, 3) and use_single_orders(batches, trades))
     mode = "portfolio" if fixed_manual else "order" if per_order else "batch"
     complete_days = {}
-    reusable = previous if previous and previous.get("version") in (6, RISK_VERSION) and previous.get("mode") == mode else {}
+    reusable = previous if previous and previous.get("version") in (6, 7, 10, RISK_VERSION) and previous.get("mode") == mode else {}
     for row in reusable.get("days", []):
         if complete_risk_day(row):
             day = day_number(time_key(row["date"]))
@@ -729,11 +827,13 @@ def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=
         selected, remaining = (choices, []) if per_order or verify_all_batches else (choices[:count], choices[count:])
         groups = defaultdict(list)
         details = []
-        for item in selected:
+        for item in choices:
             batch, parts, _ = item
             if parts:
                 groups[batch.symbol].append(item)
-            else:
+        for item in selected:
+            batch, parts, _ = item
+            if not parts:
                 stamp = as_time(batch.trades[0]["opened"])
                 details.append(dict(batch=batch.key, symbol=batch.symbol, side=batch.side, orders=1,
                                     lots=batch.trades[0]["lots"], cumulative_lots=batch.trades[0]["lots"],
@@ -746,15 +846,20 @@ def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=
             windows = merged_windows(items)
             tape = reader.tape(symbol, day, windows)
             source = reader.source(symbol, day)
-            if fixed_manual:
-                tapes[symbol] = tape
-                tape_sources[symbol] = source
+            tapes[symbol] = tape
+            tape_sources[symbol] = source
+        for symbol, items in groups.items():
+            source = tape_sources[symbol]
+            selected_keys = {batch.key for batch, _, _ in selected}
             for batch, parts, upper in items:
+                if batch.key not in selected_keys:
+                    continue
                 item, empty_fragments = evaluate(reader, batch, parts, day, upper if source == "账号报价" else None,
                                                  convert_usdjpy=symbol in dynamic_symbols)
                 item["quote_source"] = "、".join(filter(None, (source, "双边 M1" if item["used_m1"] else None))) or None
                 item["_empty_fragments"] = empty_fragments
-                gaps = reader.uncovered(symbol, day, parts[0][0], parts[-1][1])
+                gaps = [gap for first, last, _, _, _ in parts
+                        for gap in reader.uncovered(symbol, day, first, last)]
                 item["_coverage_gaps"] = without_covered_minutes(gaps, item.pop("_priced_minutes"))
                 item["quote_covered"] = not item["_coverage_gaps"]
                 item["quote_error"] = (symbol, day) in reader.errors
@@ -769,11 +874,14 @@ def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=
         unknown = len(remaining) - len(remaining_upper)
         details.sort(key=lambda row: (-round(row["cumulative_lots"], 8), -round(row["lots"], 8), row["batch"]))
         with_value = [row for row in details if row["value"] is not None]
-        best = max(with_value, key=lambda row: row["value"], default=None)
-        if fixed_manual:
-            best, priced_intervals, portfolio_intervals = evaluate_portfolio(selected, tapes, tape_sources, dynamic_symbols, reader, day)
-            if best and best.get("used_m1"):
-                best["quote_source"] = "、".join(filter(None, (best.get("quote_source"), "双边 M1")))
+        batch_best = max(with_value, key=lambda row: row["value"], default=None)
+        best, priced_intervals, portfolio_intervals = evaluate_portfolio(
+            choices, tapes, tape_sources, dynamic_symbols, reader, day)
+        portfolio_best = best
+        if portfolio_best and portfolio_best.get("used_m1"):
+            portfolio_best["quote_source"] = "、".join(filter(None, (portfolio_best.get("quote_source"), "双边 M1")))
+        elif portfolio_best is None:
+            best = batch_best
         if best is None:
             missing_scale = any(item["missing_scale"] for item in details)
             missing_quotes = any(item["quote_source"] is None for item in details)
@@ -781,9 +889,9 @@ def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=
                       "缺少品种换算参数" if missing_scale else "缺少报价" if missing_quotes else "未获取")
             if per_order and details and all(row["segments"] == 0 for row in details):
                 status = "开平仓时间精度不足"
-            elif fixed_manual and portfolio_intervals:
+            elif portfolio_intervals:
                 status = "无可用组合估值"
-        elif fixed_manual:
+        elif portfolio_best:
             status = f"同一时点持仓组合 · {best['orders']} 笔"
         elif per_order:
             status = f"逐单浮亏 {len(with_value)}/{len(details)}"
@@ -797,29 +905,34 @@ def analyze(db, account, trades, first, last, *, count=5, seconds=3, references=
             status = f"累计手数前 {count} 批次浮亏"
         snapshot = snapshots.get(day)
         pending, coverage_notes = pending_inputs(details)
+        portfolio_pending, portfolio_notes = portfolio_coverage_issues(reader, groups, day)
+        pending = merge_coverage_issues(pending, portfolio_pending)
+        coverage_notes = merge_coverage_issues(coverage_notes, portfolio_notes)
         pending.extend(dict(symbol=symbol, reason="开平仓时间精度不足", first=as_time(min(stamps)),
                             last=as_time(max(stamps)), affected=len(stamps))
                        for symbol, stamps in unresolved.get(day, {}).items())
         retained = details if per_order or not verify_all_batches else details[:count]
-        if not fixed_manual and best is not None and best not in retained:
+        if portfolio_best is None and not fixed_manual and best is not None and best not in retained:
             retained = retained + [best]
-        portfolio_coverage = dict(priced=priced_intervals, intervals=portfolio_intervals) if fixed_manual else None
+        portfolio_coverage = dict(priced=priced_intervals, intervals=portfolio_intervals) if choices else None
         daily.append(dict(date=str(as_date(day)), batch=best, status=status, candidates=total_batches,
                           evaluated=len(details), quote_source=best.get("quote_source") if best else None,
-                          precision=("m1" if (best.get("used_m1") if fixed_manual
+                          precision=("m1" if (best.get("used_m1") if portfolio_best
                                              else any(item.get("used_m1") for item in details))
                                      else "tick") if best else None,
-                          quote_coverage=bool(details) and not pending and not coverage_notes
-                          and all(row["priced"] == row["segments"] for row in details)
-                          and (not fixed_manual or priced_intervals == portfolio_intervals),
+                          quote_coverage=bool(portfolio_best) and portfolio_intervals > 0
+                          and priced_intervals == portfolio_intervals and not pending and not coverage_notes,
                           unknown=unknown + sum(row["upper"] is None for row in details),
                           upper=max(remaining_upper + [row["upper"] for row in details if row["upper"] is not None],
                                     default=None) if unknown == 0 and all(row["upper"] is not None for row in details) else None,
                           account_sample=snapshot[0] if snapshot is not None else None,
                           account_at=as_time(snapshot[1]) if snapshot is not None else None,
-                          details=retained, pending=pending, coverage_notes=coverage_notes, portfolio_coverage=portfolio_coverage))
+                          details=retained,
+                          portfolio_details=(portfolio_best.get("details", []) if portfolio_best and not portfolio_best.get("used_m1") else []),
+                          pending=pending, coverage_notes=coverage_notes, portfolio_coverage=portfolio_coverage))
     sources = sorted({item["quote_source"] for item in daily if item["quote_source"]})
-    return dict(days=daily, mode=mode, fixed_manual=fixed_manual, quote_days_read=reader.read_days, valuation=valuation,
+    return dict(days=daily, mode=mode, fixed_manual=fixed_manual, aggregation="account_portfolio",
+                quote_days_read=reader.read_days, valuation=valuation,
                 all_batches=bool(verify_all_batches and not per_order),
                 version=RISK_VERSION,
                 retryable=any(item["reason"] == "参考报价源读取失败" for day in daily for item in day.get("pending", [])),

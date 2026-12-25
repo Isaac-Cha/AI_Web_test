@@ -4,11 +4,11 @@ import json
 import logging
 import sqlite3
 from collections import Counter
+from datetime import date
 from contextlib import closing
 from time import monotonic, time
 
 from collectors.align_reference_clocks import prepare_shared_references
-from list_metrics import settled_returns
 from profit_curve import profit_curve_thumbnail
 from reports import BalanceLedger, report
 from risk import QUOTE_COVERAGE_NOTES
@@ -17,7 +17,7 @@ from storage import account_data, connect, manual_funding_rows
 
 PERIODS = ("day", "week", "month", "quarter", "year")
 ACTIVE = ("queued", "running")
-STATISTICS_VERSION = 7
+STATISTICS_VERSION = 8
 LOG = logging.getLogger(__name__)
 
 
@@ -122,6 +122,13 @@ def position_profile(trades):
                 under_10_seconds=sum(0 <= elapsed < 10000 for elapsed in durations))
 
 
+def weekday_risk_counts(days):
+    weekdays = [d for d in days if date.fromisoformat(d["date"]).weekday() < 5]
+    return (sum(bool(d.get("batch")) for d in weekdays),
+            sum(any(item["reason"] not in QUOTE_COVERAGE_NOTES for item in d.get("pending", ()))
+                for d in weekdays))
+
+
 def calculate(job, writer, open_db):
     account = job["account"]
     candidates, seconds = job["candidates"], job["seconds"]
@@ -161,10 +168,11 @@ def calculate(job, writer, open_db):
             first["list_statistics"] = dict(
                 balance=summary["balance"], balance_time=summary["balance_time"], balance_source=summary["balance_source"],
                 net_profit=summary["profit"], trade_days=summary["trade_days"],
+                initial=summary["initial"], initial_source=summary["initial_source"],
                 max_drawdown=drawdown["percent"] if drawdown else None,
                 drawdown_source=drawdown["source"] if drawdown else None,
                 sample_loss=summary["sample_loss"],
-                **settled_returns(db, inputs[0], inputs[2], inputs[3], ledger=ledger, trades=inputs[1]))
+                **{key: summary[key] for key in ("total_return", "day_return", "week_return", "month_return", "annual_return")})
         risk = first.get("risk")
         first["profit_curve_thumbnail"] = profit_curve_thumbnail(ledger.profit_curve)
         first["position_profile"] = position_profile(inputs[1])
@@ -177,8 +185,7 @@ def calculate(job, writer, open_db):
             bodies[period] = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
     days = risk["days"] if risk else []
-    priced = sum(bool(d.get("batch")) for d in days)
-    pending = sum(any(item["reason"] not in QUOTE_COVERAGE_NOTES for item in d.get("pending", ())) for d in days)
+    priced, pending = weekday_risk_counts(days)
     warning = "部分参考报价暂时无法读取，已保存可计算的结果。" if risk and risk.get("retryable") else calibration_warning
     with writer:
         writer.execute("BEGIN IMMEDIATE")

@@ -32,7 +32,14 @@ def pick(data, fields):
     return {key: data[key] for key in fields if key in data}
 
 
-def project_report(report, public_account):
+def has_value(value):
+    try:
+        return abs(float(value or 0)) > 1e-9
+    except (TypeError, ValueError):
+        return False
+
+
+def project_report(report, public_account, period=None):
     summary = report.get("summary") or {}
     visible = pick(summary, SUMMARY_FIELDS)
     for key, fields in (("equity_dd", ("percent", "amount")), ("balance_dd", ("percent",)),
@@ -50,10 +57,14 @@ def project_report(report, public_account):
     risk = summary.get("all_batches") or {}
     if batch := risk.get("batch"):
         visible["all_batches"] = {**pick(risk, ("precision", "quote_coverage")), "batch": pick(batch, ("value",))}
+    period_rows = []
+    for row in report.get("periods", []):
+        if period == "day" and not any(has_value(row.get(key)) for key in ("profit", "deposit", "withdrawal")):
+            continue
+        period_rows.append(pick(row, PERIOD_FIELDS))
     account = {**public_account, **pick(report.get("account") or {}, ("leverage",))}
-    return {"account": account, "summary": visible, "periods": [
-        pick(row, PERIOD_FIELDS) for row in report.get("periods", [])
-    ], "profit_curve": report.get("profit_curve", [])}
+    return {"account": account, "summary": visible, "periods": period_rows,
+            "profit_curve": report.get("profit_curve", [])}
 
 
 def clean_assessment(review, logins):
@@ -110,7 +121,7 @@ def public_entry(metadata, reports, review, *, strategy=False):
     return {"account": {**metadata, **account_list_fields(metadata, day, review),
                         "profit_curve_thumbnail": day.get("profit_curve_thumbnail"),
                         "score": review["score"] if review else None},
-            "reports": {period: project_report(reports[period], metadata) for period in PERIODS},
+            "reports": {period: project_report(reports[period], metadata, period) for period in PERIODS},
             "review": review, "ea_strategy": strategy}
 
 

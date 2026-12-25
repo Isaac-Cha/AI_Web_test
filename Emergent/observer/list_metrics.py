@@ -1,7 +1,7 @@
 from math import fsum
 import re
 
-from reports import BalanceLedger, bounds, equity_drawdown, label, ratio, snapshot_floating
+from reports import BalanceLedger, equity_drawdown, ratio, snapshot_floating
 from storage import account_data, as_time, day_number, rows
 
 
@@ -43,35 +43,23 @@ def settled_returns(db, account, cash, snapshots, *, ledger=None, trades=None):
                                                     "暂无有效平仓统计区间"))
     if not ledger.realized_times:
         return unavailable
-    first = min(ledger.realized_times[0], min((trade["opened"] for trade in trades), default=ledger.realized_times[0]),
-                cash[0]["time"] if cash else ledger.realized_times[0],
-                snapshots[0]["time"] if snapshots else ledger.realized_times[0])
-    last = max(ledger.realized_times[-1], max((trade["opened"] for trade in trades), default=ledger.realized_times[-1]),
-               cash[-1]["time"] if cash else ledger.realized_times[-1],
-               snapshots[-1]["time"] if snapshots else ledger.realized_times[-1])
     trading_days = {day_number(stamp) for stamp in ledger.realized_times}
-    averages, counts, reasons = {}, {}, {}
-    for period, field in (("day", "day_return"), ("week", "week_return"), ("month", "month_return"), ("year", "annual_return")):
-        returns = []
-        for key in sorted({label(day, period) for day in trading_days}):
-            start, stop = bounds(key, period)
-            if not account["full_history"]:
-                start = max(start, first)
-            value, _ = ledger.result(start, min(stop, last + 1))
-            if value is not None:
-                returns.append(value)
-        counts[field] = len(returns)
-        averages[field] = ratio(fsum(returns), len(returns))
-        reasons[field] = (f"{len(returns)} 个有已实现入账且资金基数有效的期间，按算术平均"
-                          if returns else "有已实现入账的期间缺少有效资金基数")
-
-    overall, total_reason = ledger.result(first, last + 1)
     total = ratio(fsum(ledger.realized), ledger.initial)
-    total_source = "累计已实现净损益／初始资金" if total is not None else total_reason
+    daily = ratio(total, len(trading_days)) if total is not None and trading_days else None
+    reasons = {"day_return": "已实现净损益／初始资金／已交易天数" if daily is not None else "缺少有效初始资金或交易日",
+               "week_return": "日均收益率 × 5 个交易日" if daily is not None else "缺少有效初始资金或交易日",
+               "month_return": "日均收益率 × 21 个交易日" if daily is not None else "缺少有效初始资金或交易日",
+               "annual_return": "日均收益率 × 252 个交易日" if daily is not None else "缺少有效初始资金或交易日"}
+    total_source = "已实现净损益／初始资金" if total is not None else "缺少有效初始资金"
     reasons["total_return"] = total_source
-    return dict(**averages, total_return=total if total is not None else overall,
+    return dict(day_return=daily,
+                week_return=daily * 5 if daily is not None else None,
+                month_return=daily * 21 if daily is not None else None,
+                annual_return=daily * 252 if daily is not None else None,
+                total_return=total,
                 return_source=ledger.source, total_return_source=total_source,
-                return_reasons=reasons, return_period_counts=counts)
+                return_reasons=reasons,
+                return_period_counts={"trading_days": len(trading_days)})
 
 
 def enrich_account(db, account, published=None):

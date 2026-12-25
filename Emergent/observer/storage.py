@@ -21,6 +21,14 @@ CREATE TABLE IF NOT EXISTS accounts (
  leverage REAL, account_type TEXT,
  UNIQUE(platform, server, login)
 );
+CREATE TABLE IF NOT EXISTS account_creation (
+ account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+ created_at INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS record_account_creation AFTER INSERT ON accounts
+BEGIN
+ INSERT INTO account_creation VALUES (NEW.id, CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER));
+END;
 CREATE TABLE IF NOT EXISTS retired_account_ids (
  platform TEXT NOT NULL, server TEXT NOT NULL, login TEXT NOT NULL, account_id INTEGER NOT NULL,
  PRIMARY KEY(platform,server,login)
@@ -154,6 +162,10 @@ CREATE TABLE IF NOT EXISTS account_reviews (
  source TEXT NOT NULL, thesis TEXT NOT NULL, strengths TEXT NOT NULL, weaknesses TEXT NOT NULL,
  conclusion TEXT NOT NULL, updated TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS account_evaluations (
+ account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+ body TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS account_review_history (
  id INTEGER PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
  score INTEGER NOT NULL, source TEXT NOT NULL, thesis TEXT NOT NULL, strengths TEXT NOT NULL,
@@ -259,7 +271,12 @@ def clean(record, field, default=""):
 
 
 def server_key(value):
-    return re.sub(r"\s*-\s*", "-", " ".join((value or "").casefold().split()))
+    normalized = " ".join((value or "").casefold().split())
+    # MT4/MT5 is sometimes prepended by the probe UI or a manual account import,
+    # while the broker's server name is the same. Ignore separators and spaces
+    # so harmless display variations do not strand an otherwise matching login.
+    normalized = re.sub(r"^mt[45][\s._-]+", "", normalized)
+    return "".join(character for character in normalized if character.isalnum())
 
 
 MARKET_SYMBOL = re.compile(
@@ -617,7 +634,9 @@ IMPORTS = {
         opened=excluded.opened,closed=excluded.closed,lots=excluded.lots,entry=excluded.entry,exit=excluded.exit,
         profit=excluded.profit,commission=excluded.commission,swap=excluded.swap,fee=excluded.fee,
         magic=excluded.magic,origin=excluded.origin,contract=COALESCE(excluded.contract,trades.contract),
-        conversion=COALESCE(excluded.conversion,trades.conversion),comment=excluded.comment,floating=excluded.floating,open_cost_booked=excluded.open_cost_booked
+        conversion=COALESCE(excluded.conversion,trades.conversion),
+        comment=CASE WHEN excluded.comment='' AND trades.comment LIKE 'observer-sl=%' THEN trades.comment ELSE excluded.comment END,
+        floating=excluded.floating,open_cost_booked=excluded.open_cost_booked
         WHERE trades.closed IS NULL OR excluded.closed IS NOT NULL
     """),
     "cash": (parse_cash, """

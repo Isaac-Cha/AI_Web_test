@@ -22,6 +22,15 @@ def ratio(top, bottom):
     return top / bottom if bottom is not None and bottom > 1e-8 else None
 
 
+def returns_on_initial(initial, net_profit, trading_days):
+    total = ratio(net_profit, initial) if net_profit is not None else None
+    daily = ratio(total, trading_days) if total is not None else None
+    return dict(total_return=total, day_return=daily,
+                week_return=daily * 5 if daily is not None else None,
+                month_return=daily * 21 if daily is not None else None,
+                annual_return=daily * 252 if daily is not None else None)
+
+
 @lru_cache(maxsize=8192)
 def label(day, period):
     dt = as_date(day)
@@ -534,6 +543,7 @@ def report(db, account_id, period, *, scan=False, manual_scan=False, candidate_c
     verified_deposits = [c for c in cash if c["kind"] == "deposit"]
     summary["first_deposit"] = verified_deposits[0]["amount"] if verified_deposits else None
     summary.update(initial=ledger.initial, initial_source=ledger.source)
+    summary.update(returns_on_initial(ledger.initial, summary["profit"], summary["trade_days"]))
     summary["first"] = as_time(dates[0])
     summary["last"] = as_time(dates[1])
     summary["history_start"] = as_time(opened) if opened is not None else None
@@ -589,12 +599,12 @@ def report(db, account_id, period, *, scan=False, manual_scan=False, candidate_c
                                     profit=total_profit, includes_floating=current_float is not None,
                                     rate=ratio(total_profit, ledger.initial) if total_profit is not None else None)
     summary["opening_balance"] = ledger.initial
-    summary["booked_return"] = ratio(summary["profit"], ledger.initial)
-    if summary["booked_return"] is None:
-        stop = dates[1] + 1
-        summary["booked_return"], summary["booked_return_method"] = ledger.result(dates[0], stop, summary["profit"])
-    else:
-        summary["booked_return_method"] = "累计已实现净损益／资金基数"
+    summary["booked_return"] = summary["total_return"]
+    summary["booked_return_method"] = "已实现净损益 ÷ 初始资金" if summary["booked_return"] is not None else "缺少有效初始资金"
+    floating_losses = [value for value in (summary["sample_loss"],
+                       summary["all_batches"]["batch"]["value"] if summary["all_batches"] else None)
+                       if value is not None]
+    summary["max_loss_rate"] = ratio(max(floating_losses), ledger.initial) if floating_losses else None
     if total_profit is not None and summary["display_total"]["rate"] is None:
         summary["display_total"]["rate"], _ = ledger.result(dates[0], dates[1] + 1, total_profit)
     summary["daily_loss_balance"], summary["daily_loss_rate"] = risk_point(summary["all_batches"])
