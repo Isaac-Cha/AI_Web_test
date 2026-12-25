@@ -1,8 +1,8 @@
 name: Observer data disk migration
 
-# Phase 2b: read-only inventory of persistent write paths, databases and service
-# definitions, to finalize the exact migration set onto /srv/data (/dev/vdb1).
-# Nothing is modified in this phase.
+# Phase 2c: warm copy (services stay online) of persistent data, website files,
+# website code and the MongoDB data directory onto /srv/data (/dev/vdb1).
+# Writes only under /srv/data; nothing on the root filesystem is modified.
 
 on:
   push:
@@ -13,7 +13,7 @@ permissions:
   contents: write
 
 jobs:
-  inventory:
+  warmcopy:
     runs-on: ubuntu-latest
     env:
       VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -22,68 +22,65 @@ jobs:
       VPS_PORT: ${{ secrets.VPS_PORT }}
     steps:
       - uses: actions/checkout@v4
-      - name: Read-only inventory of write paths
+      - name: Warm copy persistent paths to /srv/data
         shell: bash
         run: |
           set -uo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq sshpass
+          sudo apt-get install -y -qq sshpass rsync
           sshpass -p "$VPS_PASSWORD" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o LogLevel=ERROR -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" 'bash -s' \
-            > "$RUNNER_TEMP/inventory.txt" 2>&1 <<'REMOTE'
+            > "$RUNNER_TEMP/warm.txt" 2>&1 <<'REMOTE'
           set -uo pipefail
+          fail() { echo "ABORT: $*"; exit 1; }
 
-          echo '== disk state =='
-          findmnt /srv/data || echo 'srv_data_not_mounted'
+          mountpoint -q /srv/data || fail '/srv/data not mounted'
+          avail=$(df -B1 --output=avail /srv/data | tail -1 | tr -d ' ')
+          echo "srv_data_avail_bytes=$avail"
+          [ "$avail" -gt 8000000000 ] || fail "not enough space on /srv/data ($avail)"
+
+          mkdir -p /srv/data/wwwroot || fail 'mkdir failed'
+
+          copy() {
+            local s="$1" d="$2"
+            echo "== rsync $s -> $d =="
+            mkdir -p "$d" || fail "mkdir $d"
+            rsync -aHAX --numeric-ids --info=stats2 "$s"/ "$d"/ || fail "rsync $s -> $d failed"
+          }
+
+          copy /opt/emergent/observer-data        /srv/data/observer-data
+          copy /www/wwwroot/cg-fintech.com        /srv/data/wwwroot/cg-fintech.com
+          copy /www/wwwlogs                       /srv/data/wwwlogs
+          copy /www/backup                        /srv/data/wwwbackup
+          copy /opt/emergent/Emergent             /srv/data/emergent-code
+          copy /var/lib/mongo                     /srv/data/mongo
+
+          echo '== verification: counts & sizes =='
+          pair() {
+            local s="$1" d="$2"
+            printf '%-42s src_files=%-8s dst_files=%-8s src=%-8s dst=%-8s\n' \
+              "$s" "$(find "$s" 2>/dev/null | wc -l)" "$(find "$d" 2>/dev/null | wc -l)" \
+              "$(du -sh "$s" 2>/dev/null | cut -f1)" "$(du -sh "$d" 2>/dev/null | cut -f1)"
+          }
+          pair /opt/emergent/observer-data   /srv/data/observer-data
+          pair /www/wwwroot/cg-fintech.com   /srv/data/wwwroot/cg-fintech.com
+          pair /www/wwwlogs                  /srv/data/wwwlogs
+          pair /www/backup                   /srv/data/wwwbackup
+          pair /opt/emergent/Emergent        /srv/data/emergent-code
+          pair /var/lib/mongo                /srv/data/mongo
+
+          echo '== spot checks =='
+          readlink -f /srv/data/observer-data/quote-library-current || true
+          ls -la /opt/emergent/observer-data/quote-library-current || true
+          ls -la /srv/data/observer-data/quote-library-current || true
+          ls -la /srv/data/emergent-code/Emergent/backend/.venv/bin/python 2>/dev/null || true
+          ls -ld /srv/data/mongo
+
+          echo '== df after warm copy =='
           df -h / /srv/data
-          grep -E 'vdb1|srv/data' /proc/mounts || true
-
-          echo '== mongo =='
-          grep -nE 'dbPath|path:|systemLog|destination' /etc/mongod.conf 2>/dev/null || true
-          systemctl show -p FragmentPath mongod 2>/dev/null || true
-          du -sh /var/lib/mongo 2>/dev/null || echo 'no_/var/lib/mongo'
-          du -sh /www/server/mongodb 2>/dev/null || echo 'no_/www/server/mongodb'
-          find / -xdev -maxdepth 4 -type d -iname 'mongo*' 2>/dev/null | grep -v /proc
-
-          echo '== unit show-thumb =='
-          systemctl cat show-thumb-api 2>/dev/null || echo 'no_show-thumb-api'
-          echo '== unit site_total =='
-          systemctl cat site_total 2>/dev/null || echo 'no_site_total'
-          du -sh /opt/show-thumb 2>/dev/null || echo 'no_/opt/show-thumb'
-
-          echo '== observer-data detail =='
-          ls -la /opt/emergent/observer-data
-          du -sh /opt/emergent/observer-data/* 2>/dev/null | sort -h
-          readlink -f /opt/emergent/observer-data/quote-library-current || true
-
-          echo '== emergent code tree sizes =='
-          du -sh /opt/emergent/Emergent/* 2>/dev/null | sort -h
-          du -sh /opt/emergent/Emergent/Emergent/* 2>/dev/null | sort -h
-
-          echo '== write-ish dirs under app + www =='
-          find /opt/emergent /www/wwwroot -xdev -maxdepth 5 -type d \
-            \( -iname 'upload*' -o -iname 'export*' -o -iname 'report*' \
-               -o -iname 'cache' -o -iname 'storage' -o -iname 'media' \
-               -o -iname 'backup*' -o -iname 'data' \) 2>/dev/null | head -60
-
-          echo '== sqlite/db files on root fs =='
-          find / -xdev \( -path /proc -o -path /sys -o -path /srv \) -prune -o \
-            -type f \( -name '*.sqlite3' -o -name '*.db' -o -name '*.sqlite' \) -print 2>/dev/null | head -60
-
-          echo '== www sizes =='
-          du -sh /www/* 2>/dev/null | sort -h
-          du -sh /www/server/panel 2>/dev/null || true
-          du -sh /www/server/* 2>/dev/null | sort -h | tail -8
-          du -sh /www/wwwroot/* 2>/dev/null | sort -h
-          echo '-- /www/backup --'
-          ls -la /www/backup 2>/dev/null
-
-          echo '== root big dirs (same fs) =='
-          du -x -h --max-depth=2 / 2>/dev/null | sort -h | tail -30
-
-          echo 'INVENTORY_PHASE=ok'
+          echo 'WARM_COPY_PHASE=ok'
           REMOTE
-      - name: Report inventory
+      - name: Report warm copy
         if: always()
         shell: bash
         run: |
@@ -93,9 +90,9 @@ jobs:
           git fetch origin observer-deploy-report
           git checkout -B observer-deploy-report origin/observer-deploy-report
           mkdir -p docs/deploy-reports
-          result="docs/deploy-reports/observer-writepaths-${GITHUB_RUN_ID}.txt"
-          if [ -s "$RUNNER_TEMP/inventory.txt" ]; then cp "$RUNNER_TEMP/inventory.txt" "$result"; else printf 'inventory_status=unavailable\n' > "$result"; fi
+          result="docs/deploy-reports/observer-warmcopy-${GITHUB_RUN_ID}.txt"
+          if [ -s "$RUNNER_TEMP/warm.txt" ]; then cp "$RUNNER_TEMP/warm.txt" "$result"; else printf 'warm_status=unavailable\n' > "$result"; fi
           cat "$result"
           git add -- "$result"
-          git commit -m 'chore: observer write-path inventory'
+          git commit -m 'chore: observer warm copy status'
           git push origin observer-deploy-report
