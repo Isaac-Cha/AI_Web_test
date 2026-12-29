@@ -340,6 +340,8 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.include_router(release_router(PREFIX, root))
+    from site_seed_upload import receive
+    app.include_router(receive(PREFIX, root))
 
     @app.middleware("http")
     async def prevent_cache(request, call_next):
