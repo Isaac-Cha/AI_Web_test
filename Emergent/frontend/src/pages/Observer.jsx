@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import ObserverGuide from "@/components/ObserverGuide";
 import { LineChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ProbeAccess, ProbePairingDialog } from "@/components/ObserverProbeAccess";
 import { OBSERVER_API as base, observerRequest as api, ObserverUserControls, useObserverSession } from "@/context/ObserverSession";
 import "./ObserverAccounts.css";
 const periods = { day: "日", week: "周", month: "月", quarter: "季", year: "年" };
@@ -87,27 +87,6 @@ function WorkbenchGuide() {
       <li>下载对应探针，放入 <code>MQL4/Experts</code> 或 <code>MQL5/Experts</code>，挂载到图表并填入绑定码。</li>
       <li>点击「初次调取该账号历史交易数据」，等待自动上传成功。</li>
     </ol>
-  </section>;
-}
-
-function Setup({ pairing, createPairing }) {
-  const serverUrl = new URL(pairing?.endpoint || "https://www.cg-fintech.com/api/observer/ingest");
-  return <section className={panel + " space-y-4"}>
-    <div className="flex flex-wrap gap-3 items-center">
-      <h2 className="text-lg font-semibold mr-auto">连接 MT4／MT5</h2>
-      <a className={control} href={base + "/probe/mt4"}>下载 MT4 探针</a>
-      <a className={control} href={base + "/probe/mt5"}>下载 MT5 探针</a>
-      <button type="button" className={action} onClick={createPairing}>生成绑定码</button>
-    </div>
-    <ol className="list-decimal pl-5 space-y-2 text-sm text-slate-300">
-      <li>将探针放入终端数据目录的 MQL4／MQL5 Experts 文件夹。登录模拟或实盘观摩账号并选择所需的账户历史范围。</li>
-      <li>允许 WebRequest 连接 <code>{serverUrl.origin}</code>，挂载探针并填入绑定码。</li>
-      <li>绑定后自动上传历史和增量数据。同步成功后，账号会出现在下方。</li>
-    </ol>
-    {pairing && <label className="block text-sm">20 分钟内首次使用
-      <input className={control + " mt-1 block w-full max-w-sm font-mono"} value={pairing.code} readOnly onFocus={(e) => e.target.select()} />
-      <span className="mt-2 block text-slate-300">WebsiteUploadUrl <code>{pairing.endpoint}</code></span>
-    </label>}
   </section>;
 }
 
@@ -339,7 +318,7 @@ export function Accounts({ entries, isPublic, open, admin = false }) {
     <div className="flex flex-wrap items-end gap-3 text-sm">
       {admin && <>
         <label>账号来源<select className={control + " mt-1 block w-full"} {...field("kind")}>
-          <option value="">全部</option><option value="curated">我的策略</option><option value="customer">用户上传</option>
+          <option value="">全部</option><option value="curated">我的观摩账号</option><option value="customer">用户上传</option>
         </select></label>
         <label>公开状态<select className={control + " mt-1 block w-full"} {...field("publication")}>
           <option value="">全部</option>
@@ -389,7 +368,7 @@ export function Accounts({ entries, isPublic, open, admin = false }) {
           { content: pct(stats.max_drawdown), color: numberClass(-stats.max_drawdown) },
           { content: value(a.score) },
           ...(admin ? [
-            { content: a.kind === "curated" ? "我的策略" : a.uploader?.nickname || "观摩用户" },
+            { content: a.kind === "curated" ? "我的观摩账号" : a.uploader?.nickname || "观摩用户" },
             { content: accountPublication(a) },
             { content: <button type="button" className={control} onClick={selectAccount}>管理</button> },
           ] : !isPublic ? [{ content: stateLabels[a.state] || "等待数据" }] : []),
@@ -420,7 +399,10 @@ export function Uploader({ uploader, isPublic }) {
 }
 
 export function Assessment({ result }) {
+  const updated = new Date(typeof result?.updated === "number" ? result.updated * 1000 : result?.updated || "");
   return result && <div className="space-y-3">
+    {Number.isFinite(updated.getTime()) && <p className="text-sm text-slate-400">评估时间 <time dateTime={updated.toISOString()}>
+      {updated.toLocaleString("zh-CN", { hour12: false })}</time></p>}
     <p aria-label="策略评分" className="text-5xl font-bold tabular-nums text-cyan-200">{result.score ?? "证据不足"}</p>
     {result.scores && <p>盈利 {value(result.scores.profitability)}／45 · 风险 {value(result.scores.tail_risk)}／35 · 执行 {value(result.scores.execution)}／20</p>}
     {[["策略原理", "thesis"], ["优势", "strengths"], ["不足", "weaknesses"], ["结论", "conclusion"], ["数据覆盖", "coverage"]].map(([label, k]) =>
@@ -468,9 +450,7 @@ export default function Observer() {
   const [searchParams, setSearchParams] = useSearchParams();
   const publicId = searchParams.get("account");
   const account = publicId || privateAccount;
-  const [pairing, setPairing] = useState(null);
   const [setupOpen, setSetupOpen] = useState(false);
-  const [setupError, setSetupError] = useState("");
   const [period, setPeriod] = useState("day");
   const [detail, setDetail] = useState(null);
   const [review, setReview] = useState(null);
@@ -493,7 +473,6 @@ export default function Observer() {
   useEffect(() => {
     if (owner) return;
     setPrivateAccounts([]);
-    setPairing(null);
     setSetupOpen(false);
     if (account && !isPublic) select(null);
   }, [owner, account, isPublic]);
@@ -512,7 +491,7 @@ export default function Observer() {
             api("/accounts/" + account + "/report?period=" + period),
             api("/accounts/" + account + "/evaluation")
           ]);
-          if (active) { setDetail(result); setReview(assessment); }
+          if (active) { setDetail({ ...result, owner, accountId: account }); setReview(assessment); }
         } else {
           const list = await api("/accounts");
           if (active) setPrivateAccounts(list);
@@ -527,18 +506,8 @@ export default function Observer() {
     return () => { active = false; window.clearTimeout(timer); };
   }, [owner, account, period, isPublic, clearSession]);
 
-  async function createPairing() {
-    setSetupError("");
-    setPairing(null);
-    try { setPairing(await api("/pairing", "POST")); }
-    catch (err) { setSetupError(err.message); }
-  }
-
   function addAccount() {
-    requireLogin(() => {
-      setSetupOpen(true);
-      createPairing();
-    });
+    requireLogin(() => setSetupOpen(true));
   }
 
   async function generateReview() {
@@ -571,6 +540,7 @@ export default function Observer() {
   }
 
   function open(id) {
+    setSetupOpen(false);
     setDetail(null);
     setReview(null);
     setError("");
@@ -585,6 +555,8 @@ export default function Observer() {
   }
 
   const s = detail?.report?.account?.id === account ? detail.report : null;
+  const mine = !isPublic && owner && detail?.owner === owner && detail?.accountId === account;
+  const selected = mine && (s?.account || privateAccounts.find((row) => row.id === account));
   const calcState = detail?.calculation?.state;
   const pageWidth = account ? "max-w-7xl" : "max-w-[96rem]";
   const evalBusy = review?.state === "queued" || review?.state === "running";
@@ -622,6 +594,11 @@ export default function Observer() {
             disabled={busy || calcState === "queued" || calcState === "running"} onClick={recalculate}>计算历史浮亏</button>}
         </div>
         <Uploader uploader={detail?.uploader} isPublic={isPublic} />
+        {mine && detail.sync && <ProbeAccess key={owner + "-" + account}
+          target={[selected?.login, selected?.platform, selected?.server].filter(Boolean).join(" · ") || "当前观摩账号"}
+          sync={detail.sync} post={(operation) => api("/accounts/" + account + "/" + operation, "POST")}
+          onRevoked={() => setDetail((current) => current?.owner === owner && current?.accountId === account
+            ? { ...current, sync: { ...current.sync, device_count: 0 } } : current)} />}
         {s && <Performance key={account} data={s} period={period} setPeriod={setPeriod} assessment={<section className={panel + " space-y-3"}>
           <div className="flex flex-wrap justify-between gap-2">
             <h2 className="text-lg font-semibold">策略评估</h2>
@@ -638,14 +615,6 @@ export default function Observer() {
           saving={savingVisibility} onChange={setVisibility} />}
       </>}
     </div>
-    <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
-      <DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto border-slate-700 bg-slate-900 text-slate-100">
-        <DialogHeader><DialogTitle>添加观摩账号</DialogTitle>
-          <DialogDescription className="sr-only">安装探针并绑定 MT4 或 MT5 账号</DialogDescription>
-        </DialogHeader>
-        {setupError && <p role="alert" className="text-red-300">{setupError}</p>}
-        <Setup pairing={pairing} createPairing={createPairing} />
-      </DialogContent>
-    </Dialog>
+    {setupOpen && owner && <ProbePairingDialog key={owner} issue={() => api("/pairing", "POST")} close={() => setSetupOpen(false)} />}
   </main>;
 }

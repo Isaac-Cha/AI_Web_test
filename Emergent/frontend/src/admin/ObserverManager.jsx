@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { Accounts, Assessment, Performance, Uploader } from "@/pages/Observer";
+import { ProbeAccess } from "@/components/ObserverProbeAccess";
 import api from "./api";
 
 const prefix = "/observer/admin";
@@ -15,6 +16,7 @@ const errorText = (error) => typeof error.response?.data?.detail === "string" ? 
 function useObserverAdmin(path) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
   useEffect(() => {
     const request = new AbortController();
     setError("");
@@ -22,8 +24,8 @@ function useObserverAdmin(path) {
       if (!request.signal.aborted) setError(errorText(error));
     });
     return () => request.abort();
-  }, [path]);
-  return { result, error, setResult };
+  }, [path, revision]);
+  return { result, error, setResult, refresh: () => setRevision((current) => current + 1) };
 }
 
 function Message({ text, error = false }) {
@@ -99,7 +101,8 @@ export function ObserverAdminDetail() {
 
 function AccountDetail({ account }) {
   const [period, setPeriod] = useState("day");
-  const { result, error, setResult } = useObserverAdmin("/accounts/" + encodeURIComponent(account) + "/report?period=" + period);
+  const path = "/accounts/" + encodeURIComponent(account);
+  const { result, error, setResult, refresh } = useObserverAdmin(path + "/report?period=" + period);
   const detail = result?.id === account ? result : null;
   return <div className="space-y-5">
     <Link className={control + " inline-flex"} to="/admin/observer">返回观摩列表</Link>
@@ -112,6 +115,10 @@ function AccountDetail({ account }) {
         </p>
       </div>
       <Uploader uploader={detail.uploader} />
+      {detail.kind === "curated" && detail.sync && <ProbeAccess admin
+        target={[detail.management.label || detail.account.label, detail.account.login, detail.account.platform, detail.account.server].filter(Boolean).join(" · ")}
+        sync={detail.sync} calculation={detail.calculation} onRefresh={refresh} onRevoked={refresh}
+        post={(operation) => api.post(prefix + path + "/" + operation, null, sameOrigin).then(({ data }) => data)} />}
       <AccountSettings detail={detail} onSaved={(management) => setResult((current) => ({ ...current, management }))} />
       {detail.report ? <Performance data={detail.report} period={period} setPeriod={setPeriod}
         assessment={detail.review && <section className={panel + " space-y-3"}>
