@@ -24,17 +24,18 @@ from public_history import import_public_history
 from report_jobs import PERIODS, ReplacedJob, calculate, claim, enqueue_report, report_job
 from risk import reference_revisions
 from site_admin import admin_router, curated_entries, management_key
+from site_devices import ADMIN_OWNER, ACCESS_SCHEMA, UploadGrant, new_pairing, revoke, sync_info
+from site_managed import publish_managed, affected_days
 from site_evaluation import RUBRIC, EvaluationProviderError, evaluate, evidence, settings
 from site_quote_release import quote_library_version, release_router
 from site_public import account_list_fields, clean_assessment, public_entry, published_list_fields
 from statistics_images import image_type
-from storage import connect, find_matching_account, upsert_account
+from storage import connect
 
 
 PREFIX = "/api/observer"
 COOKIE = "observer_session"
 SESSION_AGE = 14 * 86400
-PAIRING_AGE = 20 * 60
 AVATAR_LIMIT = 2 * 1024 * 1024
 LOG = logging.getLogger(__name__)
 ARTIFACTS = Path(__file__).with_name("collectors")
@@ -128,6 +129,7 @@ def tenant(root, owner):
     CREATE TABLE IF NOT EXISTS site_quote_revisions(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
         signature TEXT NOT NULL);
     """)
+    db.executescript(ACCESS_SCHEMA)
     return db
 
 
@@ -171,7 +173,9 @@ class BackgroundJobs:
             if rules is not None or version_tag:
                 for file in self.root.glob("owner-*.sqlite3"):
                     owner = file.stem.removeprefix("owner-")
-                    if not owner.isascii() or not owner.isdigit():
+                    # The admin tenant contains verified historic snapshots. Recalculate
+                    # on probe sync, never replace them just because a server restarted.
+                    if not owner.isascii() or not owner.isdigit() or int(owner) == ADMIN_OWNER:
                         continue
                     try:
                         with closing(tenant(self.root, int(owner))) as db:
@@ -219,7 +223,10 @@ class BackgroundJobs:
                         if not job:
                             continue
                         try:
-                            calculate(job, db, lambda: tenant(self.root, owner))
+                            managed = owner == ADMIN_OWNER
+                            calculate(job, db, lambda: tenant(self.root, owner),
+                                      on_saved=publish_managed if managed else None,
+                                      changed_days=affected_days if managed else None)
                         except ReplacedJob:
                             pass
                         except Exception:
@@ -340,8 +347,6 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.include_router(release_router(PREFIX, root))
-    from site_seed_upload import receive
-    app.include_router(receive(PREFIX, root))
 
     @app.middleware("http")
     async def prevent_cache(request, call_next):
@@ -359,7 +364,7 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
         with closing(open_users(root)) as db:
             row = db.execute("""SELECT u.id,u.nickname,u.email,u.wechat,u.qq,u.phone,a.version AS avatar_version
                                 FROM sessions s JOIN users u ON s.owner=u.id LEFT JOIN avatars a ON a.owner=u.id
-                                WHERE s.token=? AND s.expires>?""", (digest(key), int(time()))).fetchone()
+                                WHERE s.token=? AND s.expires>? AND u.id>0""", (digest(key), int(time()))).fetchone()
         if not row:
             raise HTTPException(401, "请先登录")
         return dict(row)
@@ -531,32 +536,34 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
         with closing(open_users(root)) as db:
             return download_release(db, ARTIFACTS, platform)
 
+    def issue(owner, account=None):
+        return new_pairing(lambda: open_users(root), lambda i: tenant(root, i),
+                           origins[0] + PREFIX + "/ingest", owner, account)
+
     @app.post(PREFIX + "/pairing")
     def pairing(request: Request):
         check_origin(request)
-        owner = authenticated(request)["id"]
-        key = secrets.token_urlsafe(24)
-        now = int(time())
-        with closing(open_users(root)) as db, db:
-            db.execute("INSERT INTO devices VALUES (?,?,?)", (digest(key), owner, now + PAIRING_AGE))
-        return {"code": key, "expires_in": PAIRING_AGE, "endpoint": origins[0] + PREFIX + "/ingest"}
+        return issue(authenticated(request)["id"])
 
-    def accept(owner, token, expires, content):
+    @app.post(PREFIX + "/accounts/{account}/pairing")
+    def rebind(account: int, request: Request):
+        check_origin(request)
+        return issue(authenticated(request)["id"], account)
+
+    @app.post(PREFIX + "/accounts/{account}/revoke")
+    def revoke_probes(account: int, request: Request):
+        check_origin(request)
+        owner = authenticated(request)["id"]
+        with closing(tenant(root, owner)) as db:
+            return revoke(db, account)
+
+    def accept(owner, token, expires, content, remember):
+        grant = UploadGrant(owner, token, expires, remember)
+
         def resolve(db, identity, account_type, action):
-            bound = db.execute("SELECT account FROM site_probe_claims WHERE token=?", (token,)).fetchone()
-            if bound:
-                return bound["account"]
-            if expires <= time() or action != "initial":
-                raise ValueError("绑定码已失效，或探针需要首次同步")
-            platform, server, login_number, currency = identity
-            if not re.fullmatch(r"[0-9]{1,20}", login_number) or len(server) > 128 or not re.fullmatch(r"[A-Z0-9]{2,8}", currency):
-                raise ValueError("探针包的账号标识无效")
-            current = find_matching_account(db, platform, server, login_number)
-            account = current["id"] if current else upsert_account(
-                db, dict(platform=platform, server=server, login=login_number, currency=currency, account_type=account_type))
-            db.execute("INSERT INTO site_probe_claims VALUES (?,?)", (token, account))
+            account = grant.resolve(db, identity, account_type, action)
             if (rules := quote_profile()) is not None:
-                apply_quote_profile(db, account, platform, server, rules)
+                apply_quote_profile(db, account, identity[0], identity[1], rules)
             return account
 
         try:
@@ -565,7 +572,7 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
         except (ValueError, sqlite3.IntegrityError) as error:
             raise HTTPException(422, str(error)) from error
         jobs.schedule("reports", owner)
-        return {"accepted": True, "imported": counts}
+        return {"accepted": True, "imported": counts, **grant.receipt(lambda: open_users(root))}
 
     @app.post(PREFIX + "/ingest")
     async def ingest(request: Request):
@@ -582,7 +589,8 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
             if len(buffer) + len(chunk) > HISTORY_LIMIT:
                 raise HTTPException(413, "历史包超过单次上传限制")
             buffer.extend(chunk)
-        return await run_in_threadpool(accept, device["owner"], token, device["expires"], bytes(buffer))
+        return await run_in_threadpool(accept, device["owner"], token, device["expires"], bytes(buffer),
+                                       request.headers.get("x-observer-remember") == "1")
 
     def tenant_summaries(db):
         result = []
@@ -621,6 +629,7 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
             raise HTTPException(400, "统计周期无效")
         with closing(tenant(root, owner)) as db:
             state, saved = report_from(db, account, period)
+            sync = sync_info(db, account)
         with closing(open_users(root)) as db:
             row = db.execute("SELECT slug,label,preview,body,updated FROM published_strategies WHERE owner=? AND account=?",
                              (owner, account)).fetchone()
@@ -631,7 +640,7 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
         published = json.loads(row["body"]) if row and row["body"] else {}
         visibility["contact_fields"] = list(published.get("uploader", {}).get("contacts", {}))
         return {"calculation": state, "report": json.loads(saved["body"]) if saved else None,
-                "visibility": visibility, "uploader": uploader_profile(user)}
+                "visibility": visibility, "uploader": uploader_profile(user), "sync": sync}
 
     @app.post(PREFIX + "/accounts/{account}/recalculate", status_code=202)
     def recalculate(account: int, request: Request):
@@ -760,7 +769,7 @@ def create_app(root=ROOT, origin=None, catalog_path=None, admin_token=None):
         PREFIX, admin_token.strip().encode(), root, catalog_path, ARTIFACTS,
         users_db=lambda: open_users(root), tenant_db=lambda owner: tenant(root, owner),
         tenant_summaries=tenant_summaries, report_from=report_from, report_signature=signature,
-        uploader_profile=uploader_profile, check_origin=check_origin,
+        uploader_profile=uploader_profile, check_origin=check_origin, issue=issue,
     ))
     return app
 

@@ -129,7 +129,7 @@ def weekday_risk_counts(days):
                 for d in weekdays))
 
 
-def calculate(job, writer, open_db):
+def calculate(job, writer, open_db, *, on_saved=None, changed_days=None):
     account = job["account"]
     candidates, seconds = job["candidates"], job["seconds"]
     report_args = dict(candidate_count=candidates, seconds=seconds)
@@ -157,7 +157,7 @@ def calculate(job, writer, open_db):
         manual_initial = next((entry for entry in manual_funding_rows(db, account) if entry["kind"] == "initial"), None)
         ledger = BalanceLedger(*inputs, manual_initial=manual_initial)
         if job["recalculate"]:
-            first = report(db, account, PERIODS[0], manual_scan=True, progress=risk_progress,
+            first = report(db, account, PERIODS[0], manual_scan=True, progress=risk_progress, changed_days=changed_days,
                            inputs=inputs, ledger=ledger, **report_args)
         else:
             saved = db.execute("SELECT body FROM saved_risks WHERE account=?", (account,)).fetchone()
@@ -204,6 +204,8 @@ def calculate(job, writer, open_db):
         writer.executemany("""INSERT INTO report_cache VALUES (?,?,?,?)
                               ON CONFLICT(account,period) DO UPDATE SET signature=excluded.signature,body=excluded.body""",
                            ((account, period, f"job:{job['generation']}", body) for period, body in bodies.items()))
+        if on_saved:
+            on_saved(writer, job, bodies)
         writer.execute("""UPDATE report_jobs SET state='done',phase='done',done=total,updated_at=?,priced=?,pending=?,error=?
                           WHERE account=? AND generation=?""",
                        (time(), priced, pending, warning, account, job["generation"]))

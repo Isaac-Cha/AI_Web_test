@@ -338,7 +338,7 @@ READ_SAVED_RISK = object()
 
 
 def report(db, account_id, period, *, scan=False, manual_scan=False, candidate_count=5, seconds=3,
-           progress=None, risk_snapshot=READ_SAVED_RISK, inputs=None, ledger=None):
+           progress=None, risk_snapshot=READ_SAVED_RISK, inputs=None, ledger=None, changed_days=None):
     paused = risk_scan_paused(db)
     scan = risk_snapshot is READ_SAVED_RISK and (manual_scan or (scan and not paused))
     account, trades, cash, snapshots = inputs if inputs is not None else account_data(db, account_id)
@@ -386,7 +386,14 @@ def report(db, account_id, period, *, scan=False, manual_scan=False, candidate_c
         exact_cache = (saved and saved["current"] and saved["track_live_revision"] and
                        risk.get("version") == RISK_VERSION and risk.get("input_signature") == risk_inputs and
                        risk.get("reference_revisions") == versions and not risk.get("retryable") and not dirty)
-        if exact_cache:
+        if changed_days and saved and risk.get("days"):
+            # On the migrated tenant, a terminal may replay years of identical orders.
+            # Reprice actual position changes. Preserve previous estimates, including
+            # days where the original source is no longer on the hosted quote server.
+            target_days = changed_days(db, account_id, last_day)
+            retained_days = [d for d in risk["days"] if day_number(time_key(d["date"])) not in target_days]
+            saved = risk = None
+        elif exact_cache:
             risk["window"] = [first_day, last_day]
         else:
             if saved and saved["track_live_revision"] and (

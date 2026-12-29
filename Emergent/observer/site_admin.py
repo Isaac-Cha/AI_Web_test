@@ -12,7 +12,9 @@ from starlette.concurrency import run_in_threadpool
 
 from probe_releases import MAX_PROBE_BYTES, PROBE_SIGNATURES, current_release, upload_release, version_text
 from report_jobs import PERIODS
-from site_public import public_catalog, published_list_fields
+from site_public import published_list_fields
+from site_devices import ADMIN_OWNER, revoke
+from site_managed import admin_file, managed_catalog, managed_id, private_detail
 
 
 class AccountManagement(BaseModel):
@@ -37,7 +39,7 @@ def management_state(entry, rule=None):
 def curated_entries(catalog_path, db, *, include_hidden=False):
     rules = {row["account_key"]: row for row in db.execute(
         "SELECT * FROM observer_admin_accounts WHERE account_key LIKE 'public-%'")}
-    for entry in public_catalog(catalog_path):
+    for entry in managed_catalog(db, catalog_path):
         rule = management_state(entry, rules.get(entry["account"]["id"]))
         if not include_hidden and (not rule["visible"] or rule["archived"]):
             continue
@@ -51,7 +53,7 @@ def curated_entries(catalog_path, db, *, include_hidden=False):
 
 
 def admin_router(prefix, admin_token, root, catalog_path, artifacts, *,
-                 users_db, tenant_db, tenant_summaries, report_from, report_signature, uploader_profile, check_origin):
+                 users_db, tenant_db, tenant_summaries, report_from, report_signature, uploader_profile, check_origin, issue):
     def require_admin(request: Request):
         if not admin_token:
             raise HTTPException(503, "观摩后台尚未配置管理员凭据")
@@ -88,6 +90,12 @@ def admin_router(prefix, admin_token, root, catalog_path, artifacts, *,
             published = {(row["owner"], row["account"]) for row in db.execute(
                 "SELECT owner,account FROM published_strategies WHERE body IS NOT NULL")}
             owners = db.execute("SELECT id,nickname FROM users ORDER BY id").fetchall()
+        if admin_file(root).is_file():
+            with closing(tenant_db(ADMIN_OWNER)) as managed:
+                identities = {r["slug"]: dict(login=r["login"], server=r["server"]) for r in managed.execute(
+                    "SELECT p.slug,a.login,a.server FROM admin_publications p JOIN accounts a ON a.id=p.account")}
+            for item in items:
+                item.update(identities.get(item["id"], {}))
         for user in owners:
             owner = user["id"]
             if not (root / f"owner-{owner}.sqlite3").is_file():
@@ -110,7 +118,8 @@ def admin_router(prefix, admin_token, root, catalog_path, artifacts, *,
             if key.startswith("public-"):
                 for entry in curated_entries(catalog_path, db, include_hidden=True):
                     if entry["account"]["id"] == key:
-                        return {"id": key, "kind": "curated", "account": entry["account"],
+                        private, detail = private_detail(root, tenant_db, key, report_from, period)
+                        return {"id": key, "kind": "curated", "account": {**entry["account"], **private}, **detail,
                                 "report": entry["reports"][period], "review": entry["review"],
                                 "management": entry["management"], "owner_published": True}
                 raise HTTPException(404, "账号不存在")
@@ -137,7 +146,7 @@ def admin_router(prefix, admin_token, root, catalog_path, artifacts, *,
         with closing(users_db()) as db:
             curated = key.startswith("public-")
             if curated:
-                if not any(entry["account"]["id"] == key for entry in public_catalog(catalog_path)):
+                if not any(entry["account"]["id"] == key for entry in managed_catalog(db, catalog_path)):
                     raise HTTPException(404, "账号不存在")
             else:
                 owner, account, _ = tenant_owner(db, key)
@@ -150,6 +159,24 @@ def admin_router(prefix, admin_token, root, catalog_path, artifacts, *,
                            (key, label, int(change.visible), int(change.archived),
                             int(change.featured) if curated else None, int(time())))
         return {"saved": True}
+
+    def original_account(key):
+        if not admin_file(root).is_file():
+            raise HTTPException(409, "请先迁移原始观摩记录")
+        with closing(tenant_db(ADMIN_OWNER)) as db:
+            return managed_id(db, key)
+
+    @router.post("/accounts/{key}/pairing")
+    def pair_account(key: str, request: Request):
+        check_origin(request)
+        return issue(ADMIN_OWNER, original_account(key))
+
+    @router.post("/accounts/{key}/revoke")
+    def revoke_account(key: str, request: Request):
+        check_origin(request)
+        account = original_account(key)
+        with closing(tenant_db(ADMIN_OWNER)) as db:
+            return revoke(db, account)
 
     @router.get("/probes")
     def probe_list():

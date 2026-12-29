@@ -1,4 +1,4 @@
-﻿#property version "1.11"
+﻿#property version "1.13"
 #property strict
 #include "ObserverPublicHistory.mqh"
 

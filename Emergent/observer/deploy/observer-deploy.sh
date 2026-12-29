@@ -170,6 +170,9 @@ fi
 supports_returning "$VENV_DIR/bin/python" || fail "虚拟环境的 SQLite 仍不支持 RETURNING"
 sqlite_report "$VENV_DIR/bin/python"
 
+# Activates only the pinned, privately transferred archive. Existing admin data always wins.
+"$VENV_DIR/bin/python" "$OBS_SRC/deploy/install_admin_history.py" "$DATA_DIR" "$CATALOG"
+
 step "6. 写入环境变量文件（不覆盖已有值）"
 touch "$ENV_FILE"
 chmod 600 "$ENV_FILE"
@@ -397,11 +400,30 @@ if [ -n "${SESSION_TOKEN:-}" ]; then
   unset SESSION_TOKEN
   ADMIN_BODY=$(mktemp)
   PROBE_BODY=$(mktemp)
+  trap 'rm -f "$AUTH_CFG" "$ADMIN_BODY" "$PROBE_BODY"' EXIT
   printf '/api/observer/admin/accounts（已登录） -> '
   "${PROBE[@]}" --config "$AUTH_CFG" -o "$ADMIN_BODY" -w '%{http_code}\n' \
     "https://www.cg-fintech.com/api/observer/admin/accounts" || true
   printf '  后台账号条目数：'
   python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$ADMIN_BODY" 2>/dev/null || echo "n/a"
+  if [ -f "$DATA_DIR/owner-0.sqlite3" ]; then
+    "$VENV_DIR/bin/python" - "$ADMIN_BODY" <<'CHECKADMIN'
+import json,sys
+items = [r for r in json.load(open(sys.argv[1])) if r["kind"] == "curated"]
+if not items or not all(r.get("login") and r.get("server") for r in items):
+    raise SystemExit("Administrator account migration check failed")
+print("Managed identities verified:", len(items))
+CHECKADMIN
+    "${PROBE[@]}" --config "$AUTH_CFG" -fsS -o "$ADMIN_BODY" \
+      "https://www.cg-fintech.com/api/observer/admin/accounts/public-12/report?period=day"
+    "$VENV_DIR/bin/python" - "$ADMIN_BODY" <<'CHECKREADY'
+import json,sys
+entry = json.load(open(sys.argv[1]))
+if not entry["sync"]["ready"] or not entry["account"].get("login"):
+    raise SystemExit("Probe management not ready")
+print("Administrator probe controls ready")
+CHECKREADY
+  fi
   printf '/api/observer/admin/probes（已登录） -> '
   "${PROBE[@]}" --config "$AUTH_CFG" -o "$PROBE_BODY" -w '%{http_code}\n' \
     "https://www.cg-fintech.com/api/observer/admin/probes" || true

@@ -72,6 +72,104 @@ class SiteChecks(unittest.TestCase):
             sleep(0.025)
         self.fail(f"Timed out waiting for {endpoint}")
 
+    def remember(self, key, content):
+        return self.client.post(PREFIX + "/ingest", content=content,
+                                headers={"Authorization":"Bearer "+key,"X-Observer-Remember":"1"})
+
+    def test_switch_reinstall_and_revoke(self):
+        self.assertEqual(self.register(self.client,"one@example.com").status_code,200)
+        def bind(login):
+            code = self.client.post(PREFIX+"/pairing").json()["code"]
+            response = self.remember(code, bundle(login=login))
+            self.assertEqual(response.status_code,200,response.text)
+            key = response.json()["device_token"]
+            self.assertEqual(len(key),32)
+            self.assertNotEqual(code,key)
+            return code,key
+        code_a, a = bind("123")
+        _, b = bind("456")
+        new = bundle(action="update",day="2026-12-02",ticket="11")
+        self.assertEqual(self.upload(b,new).status_code,422)
+        self.assertEqual(self.upload(a,new).status_code,200)
+        self.assertEqual(self.remember(code_a,new).status_code,401)
+        self.assertEqual(self.upload(a,new).json()["imported"]["trades"],0)
+        self.assertEqual(self.upload(b,bundle(login="456", action="update",day="2026-12-03",ticket="12")).status_code,200)
+        first = PREFIX+"/accounts/1"
+        self.assertEqual(self.client.get(first+"/report").json()["sync"]["device_count"],1)
+        other = self.client.post(first+"/pairing").json()["code"]
+        self.assertEqual(self.remember(other,bundle(login="456")).status_code,422)
+        resumed = self.remember(other,bundle(day="2026-12-03",ticket="11"))
+        self.assertEqual(resumed.status_code,200,resumed.text)
+        self.assertEqual(len(self.client.get(PREFIX+"/accounts").json()),2)
+        self.assertEqual(self.client.post(first+"/revoke").json()["revoked"],2)
+        self.assertEqual(self.upload(a,new).status_code,401)
+        self.assertEqual(self.upload(resumed.json()["device_token"],new).status_code,401)
+        self.assertEqual(self.client.get(first+"/report").json()["sync"]["device_count"],0)
+        self.assertEqual(self.upload(b,bundle(login="456",action="update",day="2026-12-04",ticket="14")).status_code,200)
+        self.assertEqual(self.client.post(PREFIX+"/accounts/88/pairing").status_code,404)
+        expired = self.client.post(first+"/pairing").json()["code"]
+        with closing(sqlite3.connect(Path(self.directory)/"website.sqlite3")) as db,db:
+            db.execute("UPDATE devices SET expires=0")
+        self.assertEqual(self.remember(expired,bundle(day="2026-12-04")).status_code,422)
+        self.assertEqual(self.upload(b,bundle(login="456",action="update",day="2026-12-05",ticket="15")).status_code,200)
+
+    def test_managed_migration_and_later_increment(self):
+        from site_server import tenant
+        from site_managed import seed_admin
+        from site_public import public_entry
+        from storage import upsert_account
+        from public_history import import_public_history
+        from report_jobs import calculate, claim
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog = root / "public-catalog.json"
+            with closing(tenant(root,0)) as db:
+                account = upsert_account(db,dict(platform="MT4",server="Example-Live",login="89123765",
+                                                 currency="USD",account_type="实盘",label="原有展示"))
+                first = bundle(login="89123765")
+                import_public_history(db,account,first)
+                calculate(claim(db),db,lambda:tenant(root,0))
+                reports = {p:json.loads(body) for p,body in db.execute("select period,body from report_cache")}
+                item = public_entry(dict(id="public-1",label="原有展示",platform="MT4",currency="USD",account_type="实盘"),
+                                    reports,dict(score=60,updated="2026-12-01"),strategy=True)
+                catalog.write_text(json.dumps([item]),encoding="utf8")
+                seed_admin(db,catalog)
+            admin = PREFIX+"/admin/accounts/public-1"
+            public = PREFIX+"/public/accounts/public-1/report"
+            headers = {"Origin":ORIGIN,"x-admin-token":"test-admin-identity"}
+            with TestClient(create_app(root,ORIGIN,admin_token=headers["x-admin-token"])) as client:
+                self.assertEqual(client.post(admin+"/pairing").status_code,401)
+                self.assertEqual(client.get(admin+"/report",headers=headers).json()["account"]["login"],"89123765")
+                self.assertNotIn("89123765",client.get(public).text)
+                self.assertNotIn("login",client.get(PREFIX+"/public/accounts").text)
+                self.assertEqual(client.post(PREFIX+"/admin/accounts/customer-1-1/pairing",headers=headers).status_code,404)
+                code = client.post(admin+"/pairing",headers=headers).json()["code"]
+                def upload(key,body):
+                    return client.post(PREFIX+"/ingest",content=body,
+                                       headers={"Authorization":"Bearer "+key,"X-Observer-Remember":"1"})
+                self.assertEqual(upload(code,bundle(login="123")).status_code,422)
+                key = upload(code,first).json()["device_token"]
+                update = bundle(login="89123765",action="update",day="2026-12-02",ticket="12")
+                self.assertEqual(upload(key,update).status_code,200)
+                for _ in range(120):
+                    detail = client.get(admin+"/report",headers=headers).json()
+                    if detail["sync"]["last_published"]:
+                        break
+                    sleep(.05)
+                self.assertTrue(detail["sync"]["last_published"],detail["calculation"])
+                self.assertEqual(len(client.get(PREFIX+"/public/accounts").json()),1)
+                self.assertEqual(client.get(PREFIX+"/public/strategies").json()[0]["id"],"public-1")
+                for period in reports:
+                    result = client.get(public+"?period="+period)
+                    self.assertNotIn("89123765",result.text)
+                    self.assertNotIn("Example-Live",result.text)
+                    self.assertEqual(result.json()["report"]["summary"]["count"],2)
+                    self.assertEqual(result.json()["review"]["score"],60)
+                self.assertEqual(client.post(admin+"/revoke",headers=headers).json()["revoked"],1)
+                self.assertEqual(upload(key,update).status_code,401)
+            with TestClient(create_app(root,ORIGIN,admin_token="test-admin-identity")) as reloaded:
+                self.assertEqual(reloaded.get(public).json()["report"]["summary"]["count"],2)
+
     def test_seed_evaluation_uses_its_own_endpoint_and_credential(self):
         model_result = dict(scores={"profitability": 30, "tail_risk": 21, "execution": 14}, thesis="观察结果",
                             strengths="优势", weaknesses="限制", conclusion="结论", coverage="报价缺失", references=["count"])
@@ -126,8 +224,8 @@ class SiteChecks(unittest.TestCase):
     def test_probe_release_and_uploader_contact_visibility(self):
         latest = self.client.get(PREFIX + "/probe/versions").json()
         for platform in ("mt4", "mt5"):
-            self.assertEqual(latest[platform], {"version": "1.11", "available": True})
-            self.assertEqual(self.client.get(PREFIX + f"/probe/{platform}/version").text, "111")
+            self.assertEqual(latest[platform], {"version": "1.13", "available": True})
+            self.assertEqual(self.client.get(PREFIX + f"/probe/{platform}/version").text, "113")
             probe = self.client.get(PREFIX + f"/probe/{platform}")
             self.assertEqual(probe.status_code, 200)
             self.assertGreater(len(probe.content), 1024)
@@ -218,24 +316,24 @@ class SiteChecks(unittest.TestCase):
             admin_headers = {"x-admin-token": "isolated-admin-test", "Content-Type": "application/octet-stream"}
             probes = PREFIX + "/probe"
             admin = PREFIX + "/admin/probes"
-            upload = admin + "/mt4?version=1.12"
+            upload = admin + "/mt4?version=1.14"
             mt4 = client.get(probes + "/mt4").content
             mt5 = client.get(probes + "/mt5").content
             self.assertEqual(client.post(upload, content=mt4).status_code, 401)
             self.assertEqual(client.post(upload, content=mt4, headers={**admin_headers, "Origin": "https://elsewhere.example"}).status_code, 403)
             self.assertEqual(client.post(upload, content=mt5, headers=admin_headers).status_code, 422)
-            self.assertEqual(client.post(admin + "/mt4?version=1.11", content=mt4, headers=admin_headers).status_code, 409)
+            self.assertEqual(client.post(admin + "/mt4?version=1.13", content=mt4, headers=admin_headers).status_code, 409)
             added = client.post(upload, content=mt4, headers=admin_headers)
             self.assertEqual(added.status_code, 200, added.text)
-            self.assertEqual(added.json()["version"], "1.12")
+            self.assertEqual(added.json()["version"], "1.14")
             self.assertEqual(client.post(upload, content=mt4, headers=admin_headers).status_code, 200)
             self.assertEqual(client.post(upload, content=mt4 + b"x", headers=admin_headers).status_code, 409)
-            self.assertEqual(client.get(probes + "/mt4/version").text, "112")
-            self.assertEqual(client.get(probes + "/mt5/version").text, "111")
+            self.assertEqual(client.get(probes + "/mt4/version").text, "114")
+            self.assertEqual(client.get(probes + "/mt5/version").text, "113")
             self.assertEqual(client.get(probes + "/mt4").content, mt4)
             self.assertEqual(len(client.get(admin, headers=admin_headers).json()["mt4"]["history"]), 1)
         with TestClient(create_app(self.directory, ORIGIN)) as reloaded:
-            self.assertEqual(reloaded.get(probes + "/mt4/version").text, "112")
+            self.assertEqual(reloaded.get(probes + "/mt4/version").text, "114")
             self.assertEqual(reloaded.get(admin).status_code, 503)
 
     def test_numbered_demo_server_imports_legacy_real_and_unknown_modes(self):
