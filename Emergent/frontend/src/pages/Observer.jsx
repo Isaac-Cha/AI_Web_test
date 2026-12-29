@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import ObserverGuide from "@/components/ObserverGuide";
 import { LineChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -596,7 +597,10 @@ export default function Observer() {
     </header>
     <div className={pageWidth + " mx-auto px-4 md:px-8 pt-6 space-y-5"}>
       <div className="flex flex-wrap justify-between items-center gap-3">
-        <h1 className="text-3xl font-semibold tracking-tight">观摩账号分析</h1>
+        <div className="flex flex-wrap items-center gap-3 sm:gap-5">
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">观摩账号分析</h1>
+          <ObserverGuide />
+        </div>
         <button type="button" className={action} onClick={addAccount}>添加观摩账号</button>
       </div>
       {error && <p role="alert" className="rounded border border-red-400/40 bg-red-950/30 p-3 text-red-200">{error}</p>}
